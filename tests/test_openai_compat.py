@@ -4,6 +4,8 @@ from freeapi.openai_compat import (
     completion,
     extract_json,
     format_instruction,
+    parse_tool_calls,
+    tools_instruction,
 )
 
 
@@ -71,6 +73,87 @@ def test_extract_json_plain_and_fenced() -> None:
 def test_extract_json_rejects_non_json() -> None:
     assert extract_json("这里没有任何结构化内容") is None
     assert extract_json("{broken json") is None
+
+
+def test_tool_turns_are_flattened() -> None:
+    prompt = build_prompt(
+        [
+            {"role": "user", "content": "北京天气？"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "get_weather", "arguments": "{}"},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call_1", "content": "晴，25度"},
+        ]
+    )
+    assert "(发起工具调用)" in prompt
+    assert "get_weather" in prompt
+    assert "【工具结果】(call_1) 晴，25度" in prompt
+
+
+def test_tools_instruction_renders_functions() -> None:
+    assert tools_instruction(None) == ""
+    assert tools_instruction([]) == ""
+    instruction = tools_instruction(
+        [
+            {
+                "type": "function",
+                "function": {
+                    "name": "get_weather",
+                    "description": "查天气",
+                    "parameters": {"type": "object"},
+                },
+            }
+        ]
+    )
+    assert "get_weather" in instruction
+    assert "tool_calls" in instruction
+
+
+def test_parse_tool_calls_wrapped_and_bare() -> None:
+    wrapped = parse_tool_calls(
+        '{"tool_calls": [{"name": "get_weather", "arguments": {"city": "北京"}}]}'
+    )
+    assert wrapped is not None and len(wrapped) == 1
+    assert wrapped[0]["type"] == "function"
+    assert wrapped[0]["function"]["name"] == "get_weather"
+    assert wrapped[0]["function"]["arguments"] == '{"city": "北京"}'
+    assert wrapped[0]["id"].startswith("call_")
+
+    bare = parse_tool_calls('{"name": "f", "arguments": {}}')
+    assert bare is not None and bare[0]["function"]["name"] == "f"
+
+    fenced = parse_tool_calls(
+        '好的：\n```json\n{"tool_calls": [{"name": "f", "arguments": {}}]}\n```'
+    )
+    assert fenced is not None
+
+
+def test_parse_tool_calls_rejects_plain_replies() -> None:
+    assert parse_tool_calls("你好！有什么可以帮你的？") is None
+    assert parse_tool_calls('{"answer": 42}') is None
+
+
+def test_completion_with_tool_calls() -> None:
+    calls = [
+        {
+            "id": "call_1",
+            "type": "function",
+            "function": {"name": "f", "arguments": "{}"},
+        }
+    ]
+    done = completion("chatcmpl-1", "bailian", "ignored", tool_calls=calls)
+    message = done["choices"][0]["message"]
+    assert message["content"] is None
+    assert message["tool_calls"] == calls
+    assert done["choices"][0]["finish_reason"] == "tool_calls"
 
 
 def test_chunk_and_completion_shapes() -> None:

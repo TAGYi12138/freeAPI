@@ -15,11 +15,11 @@ from typing import Any
 
 MODEL_ID = "bailian"
 
-_ROLE_LABELS = {"system": "系统", "user": "用户", "assistant": "助手"}
+_ROLE_LABELS = {"system": "系统", "user": "用户", "assistant": "助手", "tool": "工具结果"}
 
 _HISTORY_PREAMBLE = (
-    "以下是一段对话记录。请作为「助手」直接回复最后一条「用户」消息，"
-    "不要复述对话记录本身。"
+    "以下是一段对话记录。请作为「助手」继续这段对话，"
+    "直接给出下一条助手消息，不要复述对话记录本身。"
 )
 
 
@@ -42,11 +42,19 @@ def build_prompt(messages: list[dict[str, Any]]) -> str:
     A single user message passes through untouched; anything longer becomes a
     labelled transcript with an instruction to answer the last user turn.
     """
-    turns = [
-        (str(m.get("role", "user")), content_text(m.get("content")))
-        for m in messages
-    ]
-    turns = [(role, text) for role, text in turns if text]
+    turns: list[tuple[str, str]] = []
+    for m in messages:
+        role = str(m.get("role", "user"))
+        text = content_text(m.get("content"))
+        if role == "assistant" and m.get("tool_calls"):
+            rendered = json.dumps(m["tool_calls"], ensure_ascii=False)
+            text = (f"{text}\n" if text else "") + f"(发起工具调用) {rendered}"
+        elif role == "tool":
+            call_id = m.get("tool_call_id")
+            if call_id:
+                text = f"({call_id}) {text}" if text else ""
+        if text:
+            turns.append((role, text))
     if not turns:
         return ""
     if len(turns) == 1 and turns[0][0] == "user":
@@ -68,6 +76,80 @@ _JSON_SCHEMA_INSTRUCTION = (
 )
 
 RETRY_INSTRUCTION = "注意：你上一次的输出不是合法的 JSON。这次必须只输出 JSON 本身。"
+
+_TOOLS_INSTRUCTION_HEAD = (
+    "你可以调用以下工具。工具定义（JSON）：\n"
+)
+
+_TOOLS_INSTRUCTION_TAIL = (
+    "\n当你需要调用工具时，只输出如下格式的 JSON，不要输出任何其他文字、"
+    "解释或 Markdown 代码块标记：\n"
+    '{"tool_calls": [{"name": "<工具名>", "arguments": {<参数对象>}}]}\n'
+    "不需要调用工具时，直接正常用自然语言回答，不要提及工具格式。"
+)
+
+
+def tools_instruction(tools: Any) -> str:
+    """Prompt instruction implementing OpenAI's ``tools`` (function calling)."""
+    if not isinstance(tools, list) or not tools:
+        return ""
+    functions = []
+    for tool in tools:
+        if not isinstance(tool, dict):
+            continue
+        function = tool.get("function") if tool.get("type") == "function" else tool
+        if isinstance(function, dict) and function.get("name"):
+            functions.append(
+                {
+                    "name": function.get("name"),
+                    "description": function.get("description", ""),
+                    "parameters": function.get("parameters", {}),
+                }
+            )
+    if not functions:
+        return ""
+    rendered = json.dumps(functions, ensure_ascii=False)
+    return _TOOLS_INSTRUCTION_HEAD + rendered + _TOOLS_INSTRUCTION_TAIL
+
+
+def parse_tool_calls(text: str) -> list[dict[str, Any]] | None:
+    """Parse a reply into OpenAI-format ``tool_calls``, or None.
+
+    Accepts either ``{"tool_calls": [...]}`` or a bare single call
+    ``{"name": ..., "arguments": ...}``, with or without surrounding prose.
+    """
+    extracted = extract_json(text)
+    if extracted is None:
+        return None
+    value = json.loads(extracted)
+    if not isinstance(value, dict):
+        return None
+    raw_calls: Any
+    if isinstance(value.get("tool_calls"), list):
+        raw_calls = value["tool_calls"]
+    elif "name" in value and "arguments" in value:
+        raw_calls = [value]
+    else:
+        return None
+    calls: list[dict[str, Any]] = []
+    for raw in raw_calls:
+        if not isinstance(raw, dict):
+            return None
+        function = raw.get("function") if isinstance(raw.get("function"), dict) else raw
+        name = function.get("name")
+        if not isinstance(name, str) or not name:
+            return None
+        arguments = function.get("arguments", {})
+        if not isinstance(arguments, str):
+            arguments = json.dumps(arguments, ensure_ascii=False)
+        calls.append(
+            {
+                "id": "call_" + uuid.uuid4().hex[:24],
+                "type": "function",
+                "function": {"name": name, "arguments": arguments},
+            }
+        )
+    return calls or None
 
 
 def format_instruction(response_format: Any) -> str:
@@ -137,17 +219,24 @@ def completion(
     model: str,
     content: str,
     reasoning: str = "",
+    tool_calls: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    message: dict[str, Any] = {"role": "assistant", "content": content}
+    message: dict[str, Any] = {
+        "role": "assistant",
+        "content": None if tool_calls else content,
+    }
     if reasoning:
         message["reasoning_content"] = reasoning
+    if tool_calls:
+        message["tool_calls"] = tool_calls
+    finish_reason = "tool_calls" if tool_calls else "stop"
     return {
         "id": cid,
         "object": "chat.completion",
         "created": int(time.time()),
         "model": model,
         "choices": [
-            {"index": 0, "message": message, "finish_reason": "stop"}
+            {"index": 0, "message": message, "finish_reason": finish_reason}
         ],
         "usage": {
             "prompt_tokens": 0,
