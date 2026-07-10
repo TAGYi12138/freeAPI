@@ -39,6 +39,7 @@ playwright install chromium
 
 ```bash
 freeapi serve
+freeapi serve --headless   # 无头模式（可能触发更多风控/登录弹窗）
 ```
 
 2. 发送消息并流式接收回复：
@@ -58,6 +59,21 @@ freeapi chat --no-think # 隐藏思考过程
 查看本地访问令牌：`freeapi token`（令牌保存在 `~/.freeapi/token`）。
 如需手动打开页面查看：`freeapi open`。
 
+### OpenAI 兼容接口
+
+提供 `/v1/chat/completions` 与 `/v1/models`，可直接用 OpenAI SDK/客户端调用
+（`base_url` 指向本网关，`api_key` 填 `freeapi token` 的值）。协议是无状态的，
+**每个请求会在一个全新标签里开启全新对话**，整段 `messages` 会被拼成一段提示；
+支持 `stream=true`（流式 `chat.completion.chunk`），思考过程通过
+`delta.reasoning_content` / `message.reasoning_content` 返回。
+
+```bash
+curl http://127.0.0.1:8765/v1/chat/completions \
+  -H "Authorization: Bearer $(freeapi token)" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"bailian","messages":[{"role":"user","content":"你好"}]}'
+```
+
 ### HTTP 接口
 
 | 方法 | 路径 | 用途 |
@@ -70,6 +86,8 @@ freeapi chat --no-think # 隐藏思考过程
 | `GET` | `/v1/jobs/{id}` | 查询任务状态和最终文本 |
 | `GET` | `/v1/jobs/{id}/events` | 订阅 SSE 事件 |
 | `POST` | `/v1/jobs/{id}/cancel` | 取消排队或生成中任务 |
+| `GET` | `/v1/models` | OpenAI 兼容：模型列表 |
+| `POST` | `/v1/chat/completions` | OpenAI 兼容：对话补全（支持 `stream`） |
 
 除 `/health` 外均要求 `Authorization: Bearer <token>`。
 

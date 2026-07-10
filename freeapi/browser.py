@@ -75,6 +75,12 @@ class BrowserController:
         self._page = chosen
         return chosen
 
+    async def new_page(self) -> Page:
+        """Open a fresh tab, without touching the stable working page."""
+        if self._context is None:
+            raise RuntimeError("browser is not running")
+        return await self._context.new_page()
+
     async def stop(self) -> None:
         self._page = None
         if self._context is not None:
