@@ -18,10 +18,13 @@ from .browser import BrowserController
 from .config import MAX_MESSAGE_CHARS, Settings, load_or_create_token
 from .openai_compat import (
     MODEL_ID,
+    RETRY_INSTRUCTION,
     build_prompt,
     chunk,
     completion,
     completion_id,
+    extract_json,
+    format_instruction,
 )
 from .state import is_terminal
 from .store import Store
@@ -46,6 +49,7 @@ class ChatCompletionRequest(BaseModel):
     model: str = MODEL_ID
     messages: list[ChatMessage] = Field(min_length=1)
     stream: bool = False
+    response_format: dict[str, Any] | None = None
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -187,17 +191,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ],
         }
 
-    @app.post("/v1/chat/completions", dependencies=[Depends(require_token)])
-    async def chat_completions(body: ChatCompletionRequest) -> Any:
-        prompt = build_prompt([m.model_dump() for m in body.messages])
-        if not prompt:
-            raise HTTPException(status_code=400, detail="messages contain no text")
-        if len(prompt) > MAX_MESSAGE_CHARS:
-            raise HTTPException(
-                status_code=400,
-                detail=f"flattened prompt exceeds {MAX_MESSAGE_CHARS} characters",
-            )
-
+    def _submit_fresh(prompt: str) -> asyncio.Queue:
         # Stateless protocol -> every request runs in its own fresh tab,
         # i.e. a brand-new page conversation.
         session_id = uuid.uuid4().hex
@@ -209,33 +203,63 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         subscription = worker.subscribe(job.id)
         assert subscription is not None
         _job, queue = subscription
+        return queue
+
+    async def _collect(queue: asyncio.Queue) -> tuple[str, str]:
+        content = ""
+        reasoning = ""
+        failure: dict[str, Any] | None = None
+        while True:
+            message = await queue.get()
+            event = message["event"]
+            if event == "response.completed":
+                content = message["data"].get("text", "")
+                reasoning = message["data"].get("reasoning", "")
+            elif event in {"job.failed", "human_action.required"}:
+                failure = message["data"]
+            elif message is EVENT_STREAM_END or event == "stream.end":
+                break
+        if failure is not None:
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "error_kind": failure.get("error_kind"),
+                    "message": failure.get("diagnostic", "generation failed"),
+                },
+            )
+        return content, reasoning
+
+    @app.post("/v1/chat/completions", dependencies=[Depends(require_token)])
+    async def chat_completions(body: ChatCompletionRequest) -> Any:
+        base_prompt = build_prompt([m.model_dump() for m in body.messages])
+        if not base_prompt:
+            raise HTTPException(status_code=400, detail="messages contain no text")
+        instruction = format_instruction(body.response_format)
+        prompt = base_prompt + (f"\n\n{instruction}" if instruction else "")
+        if len(prompt) > MAX_MESSAGE_CHARS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"flattened prompt exceeds {MAX_MESSAGE_CHARS} characters",
+            )
 
         cid = completion_id()
         model = body.model
 
         if not body.stream:
-            content = ""
-            reasoning = ""
-            failure: dict[str, Any] | None = None
-            while True:
-                message = await queue.get()
-                event = message["event"]
-                if event == "response.completed":
-                    content = message["data"].get("text", "")
-                    reasoning = message["data"].get("reasoning", "")
-                elif event in {"job.failed", "human_action.required"}:
-                    failure = message["data"]
-                elif message is EVENT_STREAM_END or event == "stream.end":
-                    break
-            if failure is not None:
-                raise HTTPException(
-                    status_code=502,
-                    detail={
-                        "error_kind": failure.get("error_kind"),
-                        "message": failure.get("diagnostic", "generation failed"),
-                    },
-                )
+            content, reasoning = await _collect(_submit_fresh(prompt))
+            if instruction:
+                # No constrained decoding: validate the reply and retry once
+                # with an explicit correction before returning it raw.
+                extracted = extract_json(content)
+                if extracted is None:
+                    retry_prompt = f"{prompt}\n\n{RETRY_INSTRUCTION}"
+                    content, reasoning = await _collect(_submit_fresh(retry_prompt))
+                    extracted = extract_json(content)
+                if extracted is not None:
+                    content = extracted
             return completion(cid, model, content, reasoning)
+
+        queue = _submit_fresh(prompt)
 
         async def stream():
             def sse(payload: dict[str, Any]) -> str:

@@ -8,6 +8,7 @@ history is flattened into a single prompt.
 
 from __future__ import annotations
 
+import json
 import time
 import uuid
 from typing import Any
@@ -55,6 +56,59 @@ def build_prompt(messages: list[dict[str, Any]]) -> str:
         label = _ROLE_LABELS.get(role, role)
         lines.append(f"【{label}】{text}")
     return "\n".join(lines)
+
+
+_JSON_OBJECT_INSTRUCTION = (
+    "请只输出一个合法的 JSON，不要输出任何其他文字、解释或 Markdown 代码块标记。"
+)
+
+_JSON_SCHEMA_INSTRUCTION = (
+    "请只输出一个严格符合以下 JSON Schema 的 JSON，"
+    "不要输出任何其他文字、解释或 Markdown 代码块标记。\nJSON Schema:\n"
+)
+
+RETRY_INSTRUCTION = "注意：你上一次的输出不是合法的 JSON。这次必须只输出 JSON 本身。"
+
+
+def format_instruction(response_format: Any) -> str:
+    """Prompt instruction implementing OpenAI's ``response_format``.
+
+    Returns an empty string when no JSON output is requested. There is no
+    constrained decoding here — compliance is enforced by prompt +
+    post-extraction (:func:`extract_json`) + retry.
+    """
+    if not isinstance(response_format, dict):
+        return ""
+    ftype = response_format.get("type")
+    if ftype == "json_object":
+        return _JSON_OBJECT_INSTRUCTION
+    if ftype == "json_schema":
+        schema = response_format.get("json_schema")
+        schema_body = schema.get("schema") if isinstance(schema, dict) else None
+        rendered = (
+            json.dumps(schema_body, ensure_ascii=False) if schema_body else "{}"
+        )
+        return _JSON_SCHEMA_INSTRUCTION + rendered
+    return ""
+
+
+def extract_json(text: str) -> str | None:
+    """Best-effort extraction of the first JSON object/array in ``text``.
+
+    Tolerates surrounding prose and Markdown code fences by scanning for the
+    first position where a balanced JSON value can be decoded. Returns the
+    canonical (re-serialized) JSON string, or None when nothing parses.
+    """
+    decoder = json.JSONDecoder()
+    for index, char in enumerate(text):
+        if char not in "{[":
+            continue
+        try:
+            value, _ = decoder.raw_decode(text[index:])
+        except ValueError:
+            continue
+        return json.dumps(value, ensure_ascii=False)
+    return None
 
 
 def completion_id() -> str:
