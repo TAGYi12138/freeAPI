@@ -258,6 +258,82 @@ _SNIFF_INIT_JS = r"""
     };
     window.EventSource.prototype = OrigES.prototype;
   }
+
+  const XHR = window.XMLHttpRequest;
+  if (XHR) {
+    const openOrig = XHR.prototype.open;
+    const sendOrig = XHR.prototype.send;
+    const setHdrOrig = XHR.prototype.setRequestHeader;
+    XHR.prototype.open = function (method, url) {
+      this.__rec = { via: 'xhr', method, url, headers: {}, chunks: [] };
+      store.push(this.__rec);
+      return openOrig.apply(this, arguments);
+    };
+    XHR.prototype.setRequestHeader = function (k, v) {
+      if (this.__rec) {
+        this.__rec.headers[k] = REDACT.has(String(k).toLowerCase())
+          ? '<redacted>'
+          : v;
+      }
+      return setHdrOrig.apply(this, arguments);
+    };
+    XHR.prototype.send = function (body) {
+      const rec = this.__rec;
+      if (rec) {
+        rec.body = typeof body === 'string' ? body.slice(0, 20000) : null;
+        let lastLen = 0;
+        // responseText grows as the stream arrives; sample the tail on each
+        // progress event so we capture streaming XHR bodies too.
+        this.addEventListener('progress', () => {
+          try {
+            const t = this.responseText || '';
+            if (t.length > lastLen && rec.chunks.join('').length < 40000) {
+              rec.chunks.push(t.slice(lastLen));
+              lastLen = t.length;
+            }
+          } catch (e) {}
+        });
+        this.addEventListener('load', () => {
+          try {
+            rec.status = this.status;
+            rec.contentType = this.getResponseHeader('content-type') || '';
+            const t = this.responseText || '';
+            if (t.length > lastLen && rec.chunks.join('').length < 40000) {
+              rec.chunks.push(t.slice(lastLen));
+            }
+          } catch (e) {}
+        });
+      }
+      return sendOrig.apply(this, arguments);
+    };
+  }
+
+  const OrigWS = window.WebSocket;
+  if (OrigWS) {
+    window.WebSocket = function (url, protocols) {
+      const rec = { via: 'websocket', url, method: 'WS', chunks: [] };
+      store.push(rec);
+      const ws = protocols ? new OrigWS(url, protocols) : new OrigWS(url);
+      ws.addEventListener('message', (ev) => {
+        try {
+          if (typeof ev.data === 'string' && rec.chunks.join('').length < 40000) {
+            rec.chunks.push(ev.data);
+          }
+        } catch (e) {}
+      });
+      const sendOrig = ws.send;
+      ws.send = function (data) {
+        try {
+          if (typeof data === 'string') {
+            (rec.sent = rec.sent || []).push(data.slice(0, 4000));
+          }
+        } catch (e) {}
+        return sendOrig.apply(this, arguments);
+      };
+      return ws;
+    };
+    window.WebSocket.prototype = OrigWS.prototype;
+  }
 })();
 """
 
