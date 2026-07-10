@@ -13,7 +13,7 @@ DEFAULT_PROFILE_DIR = APP_DIR / "profiles" / "bailian"
 TOKEN_FILE = APP_DIR / "token"
 DB_FILE = APP_DIR / "freeapi.db"
 
-MAX_MESSAGE_CHARS = 8000
+MAX_MESSAGE_CHARS = 30000
 MAX_QUEUE_SIZE = 16
 
 
