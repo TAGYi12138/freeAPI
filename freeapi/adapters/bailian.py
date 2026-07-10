@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from typing import Any
 
@@ -58,6 +59,113 @@ _LATEST_ASSISTANT_JS = """
 }
 """
 
+# The model reply is delivered over a server-sent-events XHR to the Bailian
+# stream gateway. Reading that stream is far more reliable than watching the
+# DOM: the stream closing is an exact completion signal (no footer/stable-window
+# heuristics). This hook is installed live before we send, wrapping XHR so every
+# SSE stream's raw text is teed into window.__freeapiSSE. It is idempotent and
+# records nothing but the model traffic we initiate.
+SSE_HOOK_JS = r"""
+() => {
+  if (window.__freeapiSSEHook) return;
+  window.__freeapiSSEHook = true;
+  window.__freeapiSSE = { streams: [] };
+  const XHR = window.XMLHttpRequest;
+  if (!XHR) return;
+  const openOrig = XHR.prototype.open;
+  const sendOrig = XHR.prototype.send;
+  XHR.prototype.open = function (method, url) {
+    this.__freeapiUrl = url;
+    return openOrig.apply(this, arguments);
+  };
+  XHR.prototype.send = function (body) {
+    const url = this.__freeapiUrl || '';
+    if (
+      url.indexOf('/sse/console4Json/') !== -1 ||
+      url.indexOf('bailian-stream-api') !== -1
+    ) {
+      const rec = { url, startedAt: Date.now(), raw: '', done: false };
+      window.__freeapiSSE.streams.push(rec);
+      const cap = 400000;
+      const grab = () => {
+        try {
+          const t = this.responseText || '';
+          rec.raw = t.length > cap ? t.slice(t.length - cap) : t;
+        } catch (e) {}
+      };
+      this.addEventListener('progress', grab);
+      const finish = () => {
+        grab();
+        rec.done = true;
+      };
+      this.addEventListener('load', finish);
+      this.addEventListener('error', finish);
+      this.addEventListener('abort', finish);
+    }
+    return sendOrig.apply(this, arguments);
+  };
+}
+"""
+
+_SSE_READ_JS = """
+(baseline) => {
+  const s = (window.__freeapiSSE && window.__freeapiSSE.streams) || [];
+  if (s.length <= baseline) return null;
+  const rec = s[baseline];
+  return { url: rec.url, raw: rec.raw, done: rec.done };
+}
+"""
+
+
+def parse_sse_answer(raw: str) -> str:
+    """Extract the assistant's answer text from a raw Bailian SSE stream.
+
+    Each ``data:`` line carries the current full snapshot of the reply as a
+    doubly-nested JSON envelope: the outer object's ``data[0].value`` is itself
+    a JSON string whose ``data.messageList[0].contentList`` is a list of
+    patches (``{content, jsonPath, type}``). Patches are grouped by their
+    ``/contentList/<index>/<field>`` path; the deep-thinking block (whose
+    ``type`` is ``DeepThink``) is skipped so only the final answer remains.
+    Snapshots are cumulative, so the last parseable line wins.
+    """
+    answer = ""
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line.startswith("data:"):
+            continue
+        payload = line[len("data:"):].strip()
+        if not payload:
+            continue
+        try:
+            outer = json.loads(payload)
+            value = outer["data"][0]["value"]
+            inner = json.loads(value)
+            content_list = inner["data"]["messageList"][0]["contentList"]
+        except (KeyError, IndexError, ValueError, TypeError):
+            continue
+
+        blocks: dict[int, dict[str, str]] = {}
+        for patch in content_list:
+            path = str(patch.get("jsonPath", ""))
+            parts = path.strip("/").split("/")
+            if len(parts) != 3 or parts[0] != "contentList":
+                continue
+            try:
+                idx = int(parts[1])
+            except ValueError:
+                continue
+            blocks.setdefault(idx, {})[parts[2]] = str(patch.get("content", ""))
+
+        pieces = [
+            blk.get("content", "")
+            for _, blk in sorted(blocks.items())
+            if blk.get("type") != "DeepThink"
+        ]
+        joined = "".join(pieces)
+        if joined:
+            answer = joined
+    return answer
+
 
 class BailianAdapter(ProviderAdapter):
     adapter_id = "bailian"
@@ -65,6 +173,7 @@ class BailianAdapter(ProviderAdapter):
 
     def __init__(self) -> None:
         self._baseline_id: str = ""
+        self._sse_baseline: int = 0
 
     async def detect_page(self, page: Page) -> bool:
         url = page.url
@@ -109,6 +218,7 @@ class BailianAdapter(ProviderAdapter):
         textarea = await self.wait_for_input(page, timeout_s=30.0)
         baseline = await self._latest_assistant(page)
         self._baseline_id = baseline["id"] if baseline else ""
+        self._sse_baseline = await self._install_sse_hook(page)
 
         await textarea.click()
         await textarea.fill(text)
@@ -163,38 +273,41 @@ class BailianAdapter(ProviderAdapter):
         deadline = time.monotonic() + total_timeout_s
         start_deadline = time.monotonic() + start_timeout_s
 
-        current: dict[str, Any] | None = None
-        while current is None:
+        # Wait for the reply's SSE stream to open. Its presence means the
+        # request went through (no login wall) and generation has begun.
+        stream: dict[str, Any] | None = None
+        while stream is None:
             if cancel_event.is_set():
                 raise AdapterError(JobState.CANCELLED, "cancelled before reply started")
             if time.monotonic() > start_deadline:
                 raise AdapterError(
-                    JobState.TIMEOUT, "no new assistant reply node appeared"
+                    JobState.TIMEOUT, "reply stream did not start"
                 )
             await self.dismiss_login_popup(page)
-            latest = await self._latest_assistant(page)
-            if latest and latest["id"] and latest["id"] != self._baseline_id:
-                current = latest
-            else:
+            stream = await self._read_sse(page)
+            if stream is None:
                 await asyncio.sleep(poll_interval_s)
 
         sent = ""
-        last_change = time.monotonic()
-        text: str = current["text"]
-        footer: bool = current["footer"]
         while True:
+            text = self._best_text(stream, await self._latest_assistant(page))
             if text != sent:
                 delta = text[len(sent):] if text.startswith(sent) else text
                 if delta:
                     await on_delta(delta)
                 sent = text
-                last_change = time.monotonic()
 
-            generating = await self._stop_visible(page)
-            stable_for = time.monotonic() - last_change
-            if sent and stable_for >= stable_window_s and (footer or not generating):
-                signal = "footer_present" if footer else "stable_no_stop"
-                return AdapterOutcome(text=sent, completion_signal=signal)
+            if stream["done"]:
+                # Give the DOM a beat to flush the final markdown, then take
+                # the richer of the two text sources.
+                await asyncio.sleep(poll_interval_s)
+                final = self._best_text(
+                    await self._read_sse(page) or stream,
+                    await self._latest_assistant(page),
+                )
+                if final != sent and final.startswith(sent):
+                    await on_delta(final[len(sent):])
+                return AdapterOutcome(text=final or sent, completion_signal="sse_closed")
 
             if cancel_event.is_set():
                 issued = await self.cancel_generation(page)
@@ -206,7 +319,7 @@ class BailianAdapter(ProviderAdapter):
             if time.monotonic() > deadline:
                 raise AdapterError(
                     JobState.TIMEOUT,
-                    "response did not reach a stable completed state in time",
+                    "response stream did not close in time",
                 )
 
             await asyncio.sleep(poll_interval_s)
@@ -214,14 +327,44 @@ class BailianAdapter(ProviderAdapter):
             alert_text = await self._chat_alert_text(page)
             if any(k in alert_text for k in RATE_LIMIT_KEYWORDS):
                 raise AdapterError(JobState.RATE_LIMITED, "rate limit text detected")
-            # Track the latest assistant bubble by position, not by node id:
-            # the page rebuilds bubble nodes while rendering, so the id can
-            # legitimately change mid-generation.
-            latest = await self._latest_assistant(page)
-            if latest is None or not latest["id"] or latest["id"] == self._baseline_id:
-                continue
-            text = latest["text"]
-            footer = latest["footer"]
+            refreshed = await self._read_sse(page)
+            if refreshed is not None:
+                stream = refreshed
+
+    def _best_text(
+        self, stream: dict[str, Any] | None, dom: dict[str, Any] | None
+    ) -> str:
+        """Prefer the DOM's clean rendered markdown; fall back to the answer
+        parsed out of the SSE stream when the DOM bubble isn't populated yet."""
+        dom_text = dom["text"] if dom and dom.get("id") != self._baseline_id else ""
+        if dom_text:
+            return dom_text
+        if stream:
+            return parse_sse_answer(str(stream.get("raw", "")))
+        return ""
+
+    async def _install_sse_hook(self, page: Page) -> int:
+        try:
+            await page.evaluate(SSE_HOOK_JS)
+            count = await page.evaluate(
+                "() => (window.__freeapiSSE && window.__freeapiSSE.streams.length) || 0"
+            )
+            return int(count)
+        except Exception:
+            return 0
+
+    async def _read_sse(self, page: Page) -> dict[str, Any] | None:
+        try:
+            result = await page.evaluate(_SSE_READ_JS, self._sse_baseline)
+        except Exception:
+            return None
+        if result is None:
+            return None
+        return {
+            "url": str(result.get("url", "")),
+            "raw": str(result.get("raw", "")),
+            "done": bool(result.get("done", False)),
+        }
 
     async def cancel_generation(self, page: Page) -> bool:
         for selector in STOP_SELECTORS:
@@ -261,15 +404,6 @@ class BailianAdapter(ProviderAdapter):
             "text": str(result.get("text", "")),
             "footer": bool(result.get("footer", False)),
         }
-
-    async def _stop_visible(self, page: Page) -> bool:
-        for selector in STOP_SELECTORS:
-            try:
-                if await page.locator(selector).first.is_visible():
-                    return True
-            except Exception:
-                continue
-        return False
 
     async def _chat_alert_text(self, page: Page) -> str:
         """Text from toast/notification popups only. Rate-limit keywords
