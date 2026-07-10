@@ -178,7 +178,6 @@ class BailianAdapter(ProviderAdapter):
             else:
                 await asyncio.sleep(poll_interval_s)
 
-        reply_id: str = current["id"]
         sent = ""
         last_change = time.monotonic()
         text: str = current["text"]
@@ -215,14 +214,12 @@ class BailianAdapter(ProviderAdapter):
             alert_text = await self._chat_alert_text(page)
             if any(k in alert_text for k in RATE_LIMIT_KEYWORDS):
                 raise AdapterError(JobState.RATE_LIMITED, "rate limit text detected")
+            # Track the latest assistant bubble by position, not by node id:
+            # the page rebuilds bubble nodes while rendering, so the id can
+            # legitimately change mid-generation.
             latest = await self._latest_assistant(page)
-            if latest is None or not latest["id"]:
+            if latest is None or not latest["id"] or latest["id"] == self._baseline_id:
                 continue
-            if latest["id"] != reply_id:
-                raise AdapterError(
-                    JobState.SITE_CHANGED,
-                    "latest assistant bubble changed identity mid-generation",
-                )
             text = latest["text"]
             footer = latest["footer"]
 
