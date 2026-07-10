@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -115,6 +116,19 @@ class Worker:
                 logger.exception("job %s failed", job.id)
                 self._set_state(job, JobState.FAILED, "internal_error", str(error))
 
+    async def _wait_ready(self, page: Any, job: Job, timeout_s: float) -> str:
+        """Poll page readiness while the SPA renders; login_required and
+        human_action_required fail fast, site_changed keeps polling until
+        the timeout in case the page is still loading."""
+        deadline = time.monotonic() + timeout_s
+        readiness = await self.adapter.inspect_readiness(page)
+        while readiness == "site_changed" and time.monotonic() < deadline:
+            if job.cancel_event.is_set():
+                raise AdapterError(JobState.CANCELLED, "cancelled while waiting")
+            await asyncio.sleep(0.5)
+            readiness = await self.adapter.inspect_readiness(page)
+        return readiness
+
     async def _execute(self, job: Job) -> None:
         settings = self.settings
         self._set_state(job, JobState.PREPARING_BROWSER)
@@ -131,7 +145,7 @@ class Worker:
             await page.goto(self.adapter.target_url, wait_until="domcontentloaded")
 
         self._set_state(job, JobState.CHECKING_PAGE)
-        readiness = await self.adapter.inspect_readiness(page)
+        readiness = await self._wait_ready(page, job, settings.page_ready_timeout_s)
         if readiness != "ready":
             state = JobState(readiness)
             raise AdapterError(state, f"page not ready: {readiness}")
