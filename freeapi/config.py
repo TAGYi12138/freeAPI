@@ -24,6 +24,7 @@ class Settings:
     profile_dir: Path = field(default_factory=lambda: DEFAULT_PROFILE_DIR)
     db_path: Path = field(default_factory=lambda: DB_FILE)
     headless: bool = False
+    page_ready_timeout_s: float = 40.0
     response_start_timeout_s: float = 30.0
     response_total_timeout_s: float = 300.0
     response_stable_window_s: float = 3.0
