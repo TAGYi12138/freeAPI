@@ -8,7 +8,14 @@ from typing import Any
 from playwright.async_api import Page
 
 from ..state import JobState
-from .base import AdapterError, AdapterOutcome, DeltaCallback, ProviderAdapter
+from .base import (
+    CHANNEL_ANSWER,
+    CHANNEL_REASONING,
+    AdapterError,
+    AdapterOutcome,
+    DeltaCallback,
+    ProviderAdapter,
+)
 
 EXPERIENCE_URL = (
     "https://bailian.console.aliyun.com/cn-beijing?tab=model"
@@ -117,17 +124,18 @@ _SSE_READ_JS = """
 """
 
 
-def parse_sse_answer(raw: str) -> str:
-    """Extract the assistant's answer text from a raw Bailian SSE stream.
+def parse_sse_message(raw: str) -> tuple[str, str]:
+    """Extract ``(reasoning, answer)`` from a raw Bailian SSE stream.
 
     Each ``data:`` line carries the current full snapshot of the reply as a
     doubly-nested JSON envelope: the outer object's ``data[0].value`` is itself
     a JSON string whose ``data.messageList[0].contentList`` is a list of
     patches (``{content, jsonPath, type}``). Patches are grouped by their
-    ``/contentList/<index>/<field>`` path; the deep-thinking block (whose
-    ``type`` is ``DeepThink``) is skipped so only the final answer remains.
+    ``/contentList/<index>/<field>`` path; blocks whose ``type`` is
+    ``DeepThink`` form the reasoning trace, the rest form the visible answer.
     Snapshots are cumulative, so the last parseable line wins.
     """
+    reasoning = ""
     answer = ""
     for line in raw.splitlines():
         line = line.strip()
@@ -156,15 +164,26 @@ def parse_sse_answer(raw: str) -> str:
                 continue
             blocks.setdefault(idx, {})[parts[2]] = str(patch.get("content", ""))
 
-        pieces = [
-            blk.get("content", "")
-            for _, blk in sorted(blocks.items())
-            if blk.get("type") != "DeepThink"
-        ]
-        joined = "".join(pieces)
-        if joined:
-            answer = joined
-    return answer
+        think_pieces = []
+        answer_pieces = []
+        for _, blk in sorted(blocks.items()):
+            content = blk.get("content", "")
+            if blk.get("type") == "DeepThink":
+                think_pieces.append(content)
+            else:
+                answer_pieces.append(content)
+        think = "".join(think_pieces)
+        ans = "".join(answer_pieces)
+        if think:
+            reasoning = think
+        if ans:
+            answer = ans
+    return reasoning, answer
+
+
+def parse_sse_answer(raw: str) -> str:
+    """Answer-only convenience wrapper around :func:`parse_sse_message`."""
+    return parse_sse_message(raw)[1]
 
 
 class BailianAdapter(ProviderAdapter):
@@ -288,26 +307,45 @@ class BailianAdapter(ProviderAdapter):
             if stream is None:
                 await asyncio.sleep(poll_interval_s)
 
-        sent = ""
-        while True:
-            text = self._best_text(stream, await self._latest_assistant(page))
-            if text != sent:
-                delta = text[len(sent):] if text.startswith(sent) else text
+        sent_answer = ""
+        sent_reason = ""
+
+        async def emit(stream: dict[str, Any]) -> tuple[str, str]:
+            nonlocal sent_answer, sent_reason
+            reason, answer = self._extract(stream, await self._latest_assistant(page))
+            if reason != sent_reason:
+                delta = (
+                    reason[len(sent_reason):]
+                    if reason.startswith(sent_reason)
+                    else reason
+                )
                 if delta:
-                    await on_delta(delta)
-                sent = text
+                    await on_delta(delta, CHANNEL_REASONING)
+                sent_reason = reason
+            if answer != sent_answer:
+                delta = (
+                    answer[len(sent_answer):]
+                    if answer.startswith(sent_answer)
+                    else answer
+                )
+                if delta:
+                    await on_delta(delta, CHANNEL_ANSWER)
+                sent_answer = answer
+            return reason, answer
+
+        while True:
+            await emit(stream)
 
             if stream["done"]:
                 # Give the DOM a beat to flush the final markdown, then take
                 # the richer of the two text sources.
                 await asyncio.sleep(poll_interval_s)
-                final = self._best_text(
-                    await self._read_sse(page) or stream,
-                    await self._latest_assistant(page),
+                reason, answer = await emit(await self._read_sse(page) or stream)
+                return AdapterOutcome(
+                    text=answer or sent_answer,
+                    completion_signal="sse_closed",
+                    reasoning=reason or sent_reason,
                 )
-                if final != sent and final.startswith(sent):
-                    await on_delta(final[len(sent):])
-                return AdapterOutcome(text=final or sent, completion_signal="sse_closed")
 
             if cancel_event.is_set():
                 issued = await self.cancel_generation(page)
@@ -331,17 +369,17 @@ class BailianAdapter(ProviderAdapter):
             if refreshed is not None:
                 stream = refreshed
 
-    def _best_text(
+    def _extract(
         self, stream: dict[str, Any] | None, dom: dict[str, Any] | None
-    ) -> str:
-        """Prefer the DOM's clean rendered markdown; fall back to the answer
-        parsed out of the SSE stream when the DOM bubble isn't populated yet."""
+    ) -> tuple[str, str]:
+        """Return ``(reasoning, answer)``. Reasoning comes from the SSE stream
+        (the DOM keeps it in a collapsed accordion); the answer prefers the
+        DOM's clean rendered markdown and falls back to the parsed stream."""
+        reason, sse_answer = parse_sse_message(
+            str(stream.get("raw", "")) if stream else ""
+        )
         dom_text = dom["text"] if dom and dom.get("id") != self._baseline_id else ""
-        if dom_text:
-            return dom_text
-        if stream:
-            return parse_sse_answer(str(stream.get("raw", "")))
-        return ""
+        return reason, (dom_text or sse_answer)
 
     async def _install_sse_hook(self, page: Page) -> int:
         try:

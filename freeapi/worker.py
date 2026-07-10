@@ -162,13 +162,13 @@ class Worker:
 
         started = False
 
-        async def on_delta(delta: str) -> None:
+        async def on_delta(delta: str, channel: str) -> None:
             nonlocal started
             if not started:
                 started = True
                 self._set_state(job, JobState.STREAMING)
                 self._emit(job, "response.started", {})
-            self._emit(job, "response.delta", {"text": delta})
+            self._emit(job, "response.delta", {"text": delta, "channel": channel})
 
         outcome = await self.adapter.observe_response(
             page,
@@ -183,7 +183,11 @@ class Worker:
         self._emit(
             job,
             "response.completed",
-            {"text": outcome.text, "completion_signal": outcome.completion_signal},
+            {
+                "text": outcome.text,
+                "reasoning": outcome.reasoning,
+                "completion_signal": outcome.completion_signal,
+            },
         )
         self._set_state(job, JobState.COMPLETED)
 

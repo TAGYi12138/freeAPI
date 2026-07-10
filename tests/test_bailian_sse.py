@@ -1,6 +1,6 @@
 import json
 
-from freeapi.adapters.bailian import parse_sse_answer
+from freeapi.adapters.bailian import parse_sse_answer, parse_sse_message
 
 
 def _snapshot(deepthink: str, answer: str) -> str:
@@ -46,3 +46,13 @@ def test_parse_sse_answer_empty_when_only_deepthink() -> None:
     inner = json.dumps({"data": {"messageList": [{"contentList": content_list}]}})
     outer = json.dumps({"data": [{"type": "JSON_TEXT", "value": inner}]})
     assert parse_sse_answer("data:" + outer) == ""
+
+
+def test_parse_sse_message_returns_reasoning_and_answer() -> None:
+    raw = "\n\n".join(
+        [
+            _snapshot("先想一想", "你"),
+            _snapshot("先想一想，再回答", "你好！"),
+        ]
+    )
+    assert parse_sse_message(raw) == ("先想一想，再回答", "你好！")

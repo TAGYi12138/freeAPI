@@ -33,6 +33,19 @@ def main(argv: list[str] | None = None) -> int:
     send = sub.add_parser("send", help="send one message through a running gateway")
     send.add_argument("text")
     send.add_argument("--port", type=int, default=DEFAULT_PORT)
+    send.add_argument(
+        "--think", action="store_true", help="also print the model's thinking trace"
+    )
+
+    chat = sub.add_parser(
+        "chat",
+        help="interactive multi-turn chat through a running gateway "
+        "(streams thinking + answer)",
+    )
+    chat.add_argument("--port", type=int, default=DEFAULT_PORT)
+    chat.add_argument(
+        "--no-think", action="store_true", help="hide the model's thinking trace"
+    )
 
     sub.add_parser("token", help="print the local access token")
 
@@ -63,7 +76,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "open":
         return asyncio.run(_open(args.profile))
     if args.command == "send":
-        return _send(args.text, args.port)
+        return _send(args.text, args.port, show_think=args.think)
+    if args.command == "chat":
+        return _chat(args.port, show_think=not args.no_think)
     if args.command == "token":
         print(load_or_create_token())
         return 0
@@ -104,43 +119,107 @@ async def _open(profile: Path) -> int:
     return 0
 
 
-def _send(text: str, port: int) -> int:
-    token = load_or_create_token()
-    base = f"http://{DEFAULT_HOST}:{port}"
-    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+_DIM = "\033[2m"
+_RESET = "\033[0m"
 
-    def post(path: str, payload: dict) -> dict:
+
+class _GatewayClient:
+    def __init__(self, port: int) -> None:
+        token = load_or_create_token()
+        self.base = f"http://{DEFAULT_HOST}:{port}"
+        self.headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        }
+
+    def post(self, path: str, payload: dict) -> dict:
         request = urllib.request.Request(
-            base + path, data=json.dumps(payload).encode("utf-8"), headers=headers
+            self.base + path,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=self.headers,
         )
         with urllib.request.urlopen(request) as response:
             return json.loads(response.read().decode("utf-8"))
 
-    session = post("/v1/sessions", {"adapter": "bailian"})
-    job = post(f"/v1/sessions/{session['id']}/messages", {"text": text})
-    print(f"job: {job['job_id']}", file=sys.stderr)
+    def create_session(self) -> str:
+        return self.post("/v1/sessions", {"adapter": "bailian"})["id"]
 
-    events = urllib.request.Request(
-        f"{base}/v1/jobs/{job['job_id']}/events", headers=headers
-    )
-    with urllib.request.urlopen(events) as stream:
-        event_name = ""
-        for raw in stream:
-            line = raw.decode("utf-8").rstrip("\n")
-            if line.startswith("event: "):
-                event_name = line[len("event: "):]
-            elif line.startswith("data: "):
+    def stream_job(self, session_id: str, text: str, show_think: bool) -> int:
+        """Send one message and stream its reply to stdout. Thinking-trace
+        deltas are printed dimmed; the answer is printed normally."""
+        job = self.post(f"/v1/sessions/{session_id}/messages", {"text": text})
+        print(f"job: {job['job_id']}", file=sys.stderr)
+
+        events = urllib.request.Request(
+            f"{self.base}/v1/jobs/{job['job_id']}/events", headers=self.headers
+        )
+        color = sys.stdout.isatty()
+        in_think = False
+        with urllib.request.urlopen(events) as stream:
+            event_name = ""
+            for raw in stream:
+                line = raw.decode("utf-8").rstrip("\n")
+                if line.startswith("event: "):
+                    event_name = line[len("event: "):]
+                    continue
+                if not line.startswith("data: "):
+                    continue
                 data = json.loads(line[len("data: "):])
                 if event_name == "response.delta":
+                    reasoning = data.get("channel") == "reasoning"
+                    if reasoning and not show_think:
+                        continue
+                    if reasoning and not in_think:
+                        in_think = True
+                        print(f"{_DIM if color else ''}[思考]", flush=True)
+                    elif not reasoning and in_think:
+                        in_think = False
+                        print(f"\n{_RESET if color else ''}[回复]", flush=True)
                     print(data["text"], end="", flush=True)
                 elif event_name == "response.completed":
+                    if color and in_think:
+                        print(_RESET, end="")
                     print()
                 elif event_name in {"job.failed", "human_action.required"}:
+                    if color and in_think:
+                        print(_RESET, end="")
                     print(f"\n[{event_name}] {data}", file=sys.stderr)
                     return 1
                 elif event_name == "stream.end":
                     return 0
-    return 0
+        return 0
+
+
+def _send(text: str, port: int, show_think: bool = False) -> int:
+    client = _GatewayClient(port)
+    session_id = client.create_session()
+    return client.stream_job(session_id, text, show_think)
+
+
+def _chat(port: int, show_think: bool = True) -> int:
+    client = _GatewayClient(port)
+    session_id = client.create_session()
+    print(
+        "多轮对话模式：直接输入内容发送（上下文由页面会话自动保持）；"
+        "/exit 或 Ctrl+C 退出。",
+        file=sys.stderr,
+    )
+    while True:
+        try:
+            text = input("你> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print(file=sys.stderr)
+            return 0
+        if not text:
+            continue
+        if text in {"/exit", "/quit"}:
+            return 0
+        try:
+            client.stream_job(session_id, text, show_think)
+        except KeyboardInterrupt:
+            print("\n（已中断本轮输出）", file=sys.stderr)
+        except OSError as error:
+            print(f"请求失败：{error}", file=sys.stderr)
 
 
 # Only these hosts carry the console's business/model API traffic; everything
