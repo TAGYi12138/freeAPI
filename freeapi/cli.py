@@ -36,6 +36,25 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("token", help="print the local access token")
 
+    sniff = sub.add_parser(
+        "sniff",
+        help="open the page and record the model-inference network calls made "
+        "while you send one message manually, for API analysis",
+    )
+    sniff.add_argument("--profile", type=Path, default=DEFAULT_PROFILE_DIR)
+    sniff.add_argument(
+        "--out",
+        type=Path,
+        default=Path("freeapi_sniff.json"),
+        help="file to write the captured (redacted) requests to",
+    )
+    sniff.add_argument(
+        "--seconds",
+        type=int,
+        default=90,
+        help="how long to keep capturing after the page is ready",
+    )
+
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(name)s %(message)s")
 
@@ -48,6 +67,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "token":
         print(load_or_create_token())
         return 0
+    if args.command == "sniff":
+        return asyncio.run(_sniff(args.profile, args.out, args.seconds))
     return 1
 
 
@@ -119,6 +140,107 @@ def _send(text: str, port: int) -> int:
                     return 1
                 elif event_name == "stream.end":
                     return 0
+    return 0
+
+
+# Only these hosts carry the console's business/model API traffic; everything
+# else (analytics, logging, monitoring pixels) is noise for API analysis.
+_SNIFF_HOST_ALLOW = (
+    "bailian-cs.console.aliyun.com",
+    "bailian.console.aliyun.com",
+    "dashscope",
+)
+# Drop obvious telemetry/logging endpoints even on allowed hosts.
+_SNIFF_URL_DENY = ("/track", "log.aliyuncs.com", "arms-retcode", "aplus", "/aes.")
+# Request/response headers that may carry credentials are never written out.
+_SNIFF_HEADER_REDACT = {"cookie", "authorization", "set-cookie", "x-csrf-token"}
+
+
+def _sniff_wanted(url: str) -> bool:
+    if any(bad in url for bad in _SNIFF_URL_DENY):
+        return False
+    return any(host in url for host in _SNIFF_HOST_ALLOW)
+
+
+def _sniff_headers(headers: dict) -> dict:
+    return {
+        k: ("<redacted>" if k.lower() in _SNIFF_HEADER_REDACT else v)
+        for k, v in headers.items()
+    }
+
+
+async def _sniff(profile: Path, out: Path, seconds: int) -> int:
+    from .adapters.bailian import EXPERIENCE_URL, BailianAdapter
+    from .browser import BrowserController
+
+    controller = BrowserController(
+        profile, target_url_fragment="bailian.console.aliyun.com"
+    )
+    await controller.start()
+    page = await controller.page()
+
+    records: list[dict] = []
+
+    def on_request(request) -> None:  # type: ignore[no-untyped-def]
+        if request.resource_type not in ("xhr", "fetch", "eventsource"):
+            return
+        if not _sniff_wanted(request.url):
+            return
+        entry: dict = {
+            "kind": "request",
+            "method": request.method,
+            "url": request.url,
+            "headers": _sniff_headers(request.headers),
+        }
+        try:
+            if request.post_data:
+                entry["post_data"] = request.post_data
+        except Exception:
+            pass
+        records.append(entry)
+
+    async def on_response(response) -> None:  # type: ignore[no-untyped-def]
+        if not _sniff_wanted(response.url):
+            return
+        entry: dict = {
+            "kind": "response",
+            "status": response.status,
+            "url": response.url,
+            "headers": _sniff_headers(response.headers),
+        }
+        try:
+            body = await response.text()
+            entry["body"] = body[:20000]
+        except Exception:
+            pass
+        records.append(entry)
+
+    page.on("request", on_request)
+    page.on("response", lambda r: asyncio.create_task(on_response(r)))
+
+    await page.goto(EXPERIENCE_URL, wait_until="domcontentloaded")
+    adapter = BailianAdapter()
+    try:
+        await adapter.wait_for_input(page, timeout_s=40)
+    except Exception:
+        print("输入框未出现，可能需要先登录；仍会继续抓包。", file=sys.stderr)
+
+    print("=" * 60, file=sys.stderr)
+    print("请在弹出的浏览器里手工输入一句话并发送（例如“你好”）。", file=sys.stderr)
+    print(f"将持续抓包 {seconds} 秒，然后写入 {out}。", file=sys.stderr)
+    print("=" * 60, file=sys.stderr)
+
+    remaining = seconds
+    while remaining > 0 and controller.running:
+        await asyncio.sleep(1)
+        remaining -= 1
+
+    out.write_text(json.dumps(records, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(
+        f"已写入 {len(records)} 条记录到 {out}（cookie/authorization 已脱敏）。",
+        file=sys.stderr,
+    )
+    await controller.stop()
     return 0
 
 
