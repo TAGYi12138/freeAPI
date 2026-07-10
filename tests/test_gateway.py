@@ -91,7 +91,7 @@ def test_chat_completions_validation(client):
 
     too_long = client.post(
         "/v1/chat/completions",
-        json={"messages": [{"role": "user", "content": "x" * 9000}]},
+        json={"messages": [{"role": "user", "content": "x" * 31000}]},
         headers=AUTH,
     )
     assert too_long.status_code == 400
