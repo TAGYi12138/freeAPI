@@ -79,6 +79,12 @@ curl http://127.0.0.1:8765/v1/chat/completions \
 回复抽取校验（剥离代码围栏/多余文字）+ 失败自动重试一次，没有官方 API 的
 约束解码，极端情况下仍可能返回非 JSON 原文；流式模式只注入指令、不做校验重试。
 
+支持工具调用（function calling）：请求带 `tools`（`tool_choice:"none"` 可禁用），
+模型决定调用时返回标准 `message.tool_calls` + `finish_reason:"tool_calls"`；
+客户端执行工具后按 OpenAI 惯例把 `role:"tool"` 消息发回即可继续。同样是
+提示注入 + 回复解析实现，无并行调用保证。流式模式下思考照常流式返回，
+但答案通道会先缓冲、回复结束时才判定是工具调用还是普通回答再一次性下发。
+
 ### HTTP 接口
 
 | 方法 | 路径 | 用途 |

@@ -25,6 +25,8 @@ from .openai_compat import (
     completion_id,
     extract_json,
     format_instruction,
+    parse_tool_calls,
+    tools_instruction,
 )
 from .state import is_terminal
 from .store import Store
@@ -43,6 +45,8 @@ class SendMessageRequest(BaseModel):
 class ChatMessage(BaseModel):
     role: str = "user"
     content: Any = None
+    tool_calls: list[dict[str, Any]] | None = None
+    tool_call_id: str | None = None
 
 
 class ChatCompletionRequest(BaseModel):
@@ -50,6 +54,8 @@ class ChatCompletionRequest(BaseModel):
     messages: list[ChatMessage] = Field(min_length=1)
     stream: bool = False
     response_format: dict[str, Any] | None = None
+    tools: list[dict[str, Any]] | None = None
+    tool_choice: Any = None
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -231,11 +237,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/v1/chat/completions", dependencies=[Depends(require_token)])
     async def chat_completions(body: ChatCompletionRequest) -> Any:
-        base_prompt = build_prompt([m.model_dump() for m in body.messages])
+        base_prompt = build_prompt(
+            [m.model_dump(exclude_none=True) for m in body.messages]
+        )
         if not base_prompt:
             raise HTTPException(status_code=400, detail="messages contain no text")
+        tool_instr = (
+            tools_instruction(body.tools) if body.tool_choice != "none" else ""
+        )
         instruction = format_instruction(body.response_format)
-        prompt = base_prompt + (f"\n\n{instruction}" if instruction else "")
+        prompt = base_prompt
+        if tool_instr:
+            prompt += f"\n\n{tool_instr}"
+        if instruction:
+            prompt += f"\n\n{instruction}"
         if len(prompt) > MAX_MESSAGE_CHARS:
             raise HTTPException(
                 status_code=400,
@@ -247,6 +262,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         if not body.stream:
             content, reasoning = await _collect(_submit_fresh(prompt))
+            if tool_instr:
+                calls = parse_tool_calls(content)
+                if calls is not None:
+                    return completion(cid, model, "", reasoning, tool_calls=calls)
             if instruction:
                 # No constrained decoding: validate the reply and retry once
                 # with an explicit correction before returning it raw.
@@ -272,12 +291,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 data = message["data"]
                 if event == "response.delta":
                     if data.get("channel") == "reasoning":
-                        delta = {"reasoning_content": data["text"]}
+                        yield sse(chunk(cid, model, {"reasoning_content": data["text"]}))
+                    elif tool_instr:
+                        # The answer may turn out to be a tool call: buffer it
+                        # and decide when the reply is complete.
+                        pass
                     else:
-                        delta = {"content": data["text"]}
-                    yield sse(chunk(cid, model, delta))
+                        yield sse(chunk(cid, model, {"content": data["text"]}))
                 elif event == "response.completed":
-                    yield sse(chunk(cid, model, {}, finish_reason="stop"))
+                    if tool_instr:
+                        text = data.get("text", "")
+                        calls = parse_tool_calls(text)
+                        if calls is not None:
+                            for index, call in enumerate(calls):
+                                yield sse(
+                                    chunk(
+                                        cid,
+                                        model,
+                                        {"tool_calls": [{"index": index, **call}]},
+                                    )
+                                )
+                            yield sse(chunk(cid, model, {}, finish_reason="tool_calls"))
+                        else:
+                            yield sse(chunk(cid, model, {"content": text}))
+                            yield sse(chunk(cid, model, {}, finish_reason="stop"))
+                    else:
+                        yield sse(chunk(cid, model, {}, finish_reason="stop"))
                 elif event in {"job.failed", "human_action.required"}:
                     yield sse(
                         {
