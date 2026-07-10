@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from typing import Any
 
 from playwright.async_api import Page
 
@@ -14,18 +15,16 @@ EXPERIENCE_URL = (
 )
 
 INPUT_PLACEHOLDER_FRAGMENT = "在这里输入内容"
-INPUT_SELECTORS = [
-    f'textarea[placeholder*="{INPUT_PLACEHOLDER_FRAGMENT}"]',
-    "#root textarea",
-]
+INPUT_SELECTOR = f'textarea[placeholder*="{INPUT_PLACEHOLDER_FRAGMENT}"]'
 
-# Candidate containers for assistant reply bubbles. Ordered from most to
-# least specific; the first selector with matches is used for the whole job.
-RESPONSE_SELECTORS = [
-    '[class*="answer"]',
-    '[class*="assistant"]',
-    '[class*="markdown"]',
-    '[class*="message"]',
+# The send button sits inside the sender actions area next to the textarea.
+SEND_BUTTON_SELECTOR = "button.efm_ant-sender-actions-btn"
+
+# Login popup that may appear when sending; closing it via its close anchor
+# is enough to keep chatting.
+LOGIN_POPUP_CLOSE_SELECTORS = [
+    ".aliyun-login-component-wrapper a.fl-dialog-close",
+    "xpath=/html/body/div[6]/div/div[2]/a",
 ]
 
 STOP_SELECTORS = [
@@ -36,10 +35,25 @@ STOP_SELECTORS = [
 HUMAN_ACTION_KEYWORDS = ["验证码", "安全验证", "异常访问", "访问受限"]
 RATE_LIMIT_KEYWORDS = ["额度不足", "次数已用完", "请求过于频繁", "限流"]
 
-_COLLECT_TEXTS_JS = """
-(selector) => Array.from(document.querySelectorAll(selector))
-    .filter((el) => el.offsetParent !== null)
-    .map((el) => el.innerText || "")
+# The bubble list renders newest-first (order-desc). The latest assistant
+# reply is the first assistant bubble; its final answer lives in the
+# .x-markdown node (the deep-thinking accordion is excluded), and the
+# footer (copy/actions) appears once generation is finished.
+_LATEST_ASSISTANT_JS = """
+() => {
+  const list = document.querySelector('.efm_ant-bubble-list');
+  if (!list) return null;
+  const bubbles = list.querySelectorAll('.efm_ant-bubble[data-role="assistant"]');
+  if (!bubbles.length) return null;
+  const desc = list.className.includes('order-desc');
+  const bubble = desc ? bubbles[0] : bubbles[bubbles.length - 1];
+  const markdown = bubble.querySelector('.efm_ant-bubble-content .x-markdown');
+  return {
+    id: bubble.id || '',
+    text: markdown ? markdown.innerText : '',
+    footer: !!bubble.querySelector('[class*="modelBubbleFooter"]'),
+  };
+}
 """
 
 
@@ -48,9 +62,7 @@ class BailianAdapter(ProviderAdapter):
     target_url = EXPERIENCE_URL
 
     def __init__(self) -> None:
-        self._response_selector: str | None = None
-        self._baseline_count: int = 0
-        self._baseline_last_text: str = ""
+        self._baseline_id: str = ""
 
     async def detect_page(self, page: Page) -> bool:
         url = page.url
@@ -62,27 +74,79 @@ class BailianAdapter(ProviderAdapter):
     async def inspect_readiness(self, page: Page) -> str:
         if not await self.detect_page(page):
             return "site_changed"
+        await self.dismiss_login_popup(page)
         if await self._find_input(page) is not None:
-            body_text = await self._body_text(page)
-            if any(k in body_text for k in HUMAN_ACTION_KEYWORDS):
-                return "human_action_required"
             return "ready"
         body_text = await self._body_text(page)
         if any(k in body_text for k in HUMAN_ACTION_KEYWORDS):
             return "human_action_required"
-        if "登录" in body_text:
-            return "login_required"
         return "site_changed"
 
+    async def dismiss_login_popup(self, page: Page) -> bool:
+        for selector in LOGIN_POPUP_CLOSE_SELECTORS:
+            locator = page.locator(selector)
+            try:
+                if await locator.count() > 0 and await locator.first.is_visible():
+                    await locator.first.click()
+                    return True
+            except Exception:
+                continue
+        return False
+
+    async def wait_for_input(self, page: Page, timeout_s: float) -> Any:
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            await self.dismiss_login_popup(page)
+            locator = await self._find_input(page)
+            if locator is not None:
+                return locator
+            await asyncio.sleep(0.3)
+        raise AdapterError(JobState.SITE_CHANGED, "chat input did not appear")
+
     async def send_message(self, page: Page, text: str) -> None:
-        selector = await self._find_input(page)
-        if selector is None:
-            raise AdapterError(JobState.SITE_CHANGED, "chat input not found")
-        await self._record_baseline(page)
-        locator = page.locator(selector).first
-        await locator.click()
-        await locator.fill(text)
-        await locator.press("Enter")
+        textarea = await self.wait_for_input(page, timeout_s=30.0)
+        baseline = await self._latest_assistant(page)
+        self._baseline_id = baseline["id"] if baseline else ""
+
+        await textarea.click()
+        await textarea.fill(text)
+
+        button = page.locator(SEND_BUTTON_SELECTOR).first
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            try:
+                if await button.is_visible() and await button.is_enabled():
+                    break
+            except Exception:
+                pass
+            await asyncio.sleep(0.2)
+        else:
+            raise AdapterError(
+                JobState.SITE_CHANGED, "send button never became enabled"
+            )
+
+        for _attempt in range(3):
+            await button.click()
+            if await self._wait_input_cleared(textarea, timeout_s=4.0):
+                return
+            if await self.dismiss_login_popup(page):
+                await asyncio.sleep(0.5)
+                continue
+        raise AdapterError(
+            JobState.LOGIN_REQUIRED,
+            "login popup keeps blocking the send action",
+        )
+
+    async def _wait_input_cleared(self, textarea: Any, timeout_s: float) -> bool:
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            try:
+                if not (await textarea.input_value()).strip():
+                    return True
+            except Exception:
+                return False
+            await asyncio.sleep(0.2)
+        return False
 
     async def observe_response(
         self,
@@ -97,31 +161,39 @@ class BailianAdapter(ProviderAdapter):
         deadline = time.monotonic() + total_timeout_s
         start_deadline = time.monotonic() + start_timeout_s
 
-        reply_text: str | None = None
-        while reply_text is None:
+        current: dict[str, Any] | None = None
+        while current is None:
             if cancel_event.is_set():
                 raise AdapterError(JobState.CANCELLED, "cancelled before reply started")
             if time.monotonic() > start_deadline:
                 raise AdapterError(
                     JobState.TIMEOUT, "no new assistant reply node appeared"
                 )
-            reply_text = await self._new_reply_text(page)
-            if reply_text is None:
+            await self.dismiss_login_popup(page)
+            latest = await self._latest_assistant(page)
+            if latest and latest["id"] and latest["id"] != self._baseline_id:
+                current = latest
+            else:
                 await asyncio.sleep(poll_interval_s)
 
+        reply_id: str = current["id"]
         sent = ""
         last_change = time.monotonic()
-        current = reply_text
+        text: str = current["text"]
+        footer: bool = current["footer"]
         while True:
-            if current != sent:
-                await on_delta(current[len(sent):] if current.startswith(sent) else current)
-                sent = current
+            if text != sent:
+                delta = text[len(sent):] if text.startswith(sent) else text
+                if delta:
+                    await on_delta(delta)
+                sent = text
                 last_change = time.monotonic()
 
             generating = await self._stop_visible(page)
             stable_for = time.monotonic() - last_change
-            if not generating and stable_for >= stable_window_s and sent:
-                return AdapterOutcome(text=sent, completion_signal="stable_no_stop")
+            if sent and stable_for >= stable_window_s and (footer or not generating):
+                signal = "footer_present" if footer else "stable_no_stop"
+                return AdapterOutcome(text=sent, completion_signal=signal)
 
             if cancel_event.is_set():
                 issued = await self.cancel_generation(page)
@@ -137,12 +209,20 @@ class BailianAdapter(ProviderAdapter):
                 )
 
             await asyncio.sleep(poll_interval_s)
+            await self.dismiss_login_popup(page)
             body_text = await self._body_text(page)
             if any(k in body_text for k in RATE_LIMIT_KEYWORDS):
                 raise AdapterError(JobState.RATE_LIMITED, "rate limit text detected")
-            next_text = await self._new_reply_text(page)
-            if next_text is not None:
-                current = next_text
+            latest = await self._latest_assistant(page)
+            if latest is None or not latest["id"]:
+                continue
+            if latest["id"] != reply_id:
+                raise AdapterError(
+                    JobState.SITE_CHANGED,
+                    "latest assistant bubble changed identity mid-generation",
+                )
+            text = latest["text"]
+            footer = latest["footer"]
 
     async def cancel_generation(self, page: Page) -> bool:
         for selector in STOP_SELECTORS:
@@ -155,70 +235,33 @@ class BailianAdapter(ProviderAdapter):
                 continue
         return False
 
-    async def _find_input(self, page: Page) -> str | None:
-        for selector in INPUT_SELECTORS:
-            locator = page.locator(selector)
+    async def _find_input(self, page: Page) -> Any | None:
+        locator = page.locator(INPUT_SELECTOR)
+        try:
+            count = await locator.count()
+        except Exception:
+            return None
+        for i in range(count):
+            candidate = locator.nth(i)
             try:
-                count = await locator.count()
+                if await candidate.is_visible():
+                    return candidate
             except Exception:
                 continue
-            if count == 0:
-                continue
-            visible = 0
-            for i in range(count):
-                if await locator.nth(i).is_visible():
-                    visible += 1
-            if visible == 1:
-                return selector
-            if visible > 1:
-                return None
         return None
 
-    async def _record_baseline(self, page: Page) -> None:
-        self._response_selector = None
-        self._baseline_count = 0
-        self._baseline_last_text = ""
-        for selector in RESPONSE_SELECTORS:
-            texts = await self._collect_texts(page, selector)
-            if texts:
-                self._response_selector = selector
-                self._baseline_count = len(texts)
-                self._baseline_last_text = texts[-1]
-                return
-
-    async def _new_reply_text(self, page: Page) -> str | None:
-        selectors = (
-            [self._response_selector] if self._response_selector else RESPONSE_SELECTORS
-        )
-        for selector in selectors:
-            texts = await self._collect_texts(page, selector)
-            if not texts:
-                continue
-            if self._response_selector is None:
-                self._response_selector = selector
-            if len(texts) > self._baseline_count:
-                candidate = texts[-1].strip()
-                return candidate or None
-            if (
-                len(texts) == self._baseline_count
-                and self._baseline_count > 0
-                and texts[-1] != self._baseline_last_text
-            ):
-                # Same node count but the tail changed: treat as unsafe. We
-                # cannot attribute the change to this job's reply.
-                raise AdapterError(
-                    JobState.SITE_CHANGED,
-                    "reply container changed without a new node",
-                )
-            return None
-        return None
-
-    async def _collect_texts(self, page: Page, selector: str) -> list[str]:
+    async def _latest_assistant(self, page: Page) -> dict[str, Any] | None:
         try:
-            result = await page.evaluate(_COLLECT_TEXTS_JS, selector)
+            result = await page.evaluate(_LATEST_ASSISTANT_JS)
         except Exception:
-            return []
-        return [str(item) for item in result]
+            return None
+        if result is None:
+            return None
+        return {
+            "id": str(result.get("id", "")),
+            "text": str(result.get("text", "")),
+            "footer": bool(result.get("footer", False)),
+        }
 
     async def _stop_visible(self, page: Page) -> bool:
         for selector in STOP_SELECTORS:
