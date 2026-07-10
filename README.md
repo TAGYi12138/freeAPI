@@ -32,25 +32,23 @@ playwright install chromium
 
 ## 使用
 
-1. 打开专用浏览器并手工登录百炼：
+无需手工登录：网关自动打开模型体验页面，等待输入框加载后即可对话；
+对话过程中出现的登录弹窗会被自动关闭。
 
-```bash
-freeapi open
-```
-
-2. 启动本地网关（另一个终端）：
+1. 启动本地网关：
 
 ```bash
 freeapi serve
 ```
 
-3. 发送消息并流式接收回复：
+2. 发送消息并流式接收回复：
 
 ```bash
 freeapi send "你好"
 ```
 
 查看本地访问令牌：`freeapi token`（令牌保存在 `~/.freeapi/token`）。
+如需手动打开页面查看：`freeapi open`。
 
 ### HTTP 接口
 
