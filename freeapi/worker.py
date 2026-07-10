@@ -1,0 +1,209 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+from .adapters.base import AdapterError, ProviderAdapter
+from .browser import BrowserController
+from .config import MAX_QUEUE_SIZE, Settings
+from .state import JobState, is_terminal
+from .store import Store
+
+logger = logging.getLogger("freeapi.worker")
+
+EVENT_STREAM_END = {"event": "stream.end", "data": {}}
+
+
+@dataclass
+class Job:
+    id: str
+    session_id: str
+    text: str
+    state: JobState = JobState.QUEUED
+    error_kind: str | None = None
+    diagnostic: str | None = None
+    final_text: str | None = None
+    cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
+    subscribers: list[asyncio.Queue] = field(default_factory=list)
+    history: list[dict[str, Any]] = field(default_factory=list)
+
+
+class Worker:
+    """Serial job executor: one browser session, one job at a time."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        browser: BrowserController,
+        adapter: ProviderAdapter,
+        store: Store,
+    ) -> None:
+        self.settings = settings
+        self.browser = browser
+        self.adapter = adapter
+        self.store = store
+        self.jobs: dict[str, Job] = {}
+        self._queue: asyncio.Queue[Job] = asyncio.Queue(maxsize=MAX_QUEUE_SIZE)
+        self._task: asyncio.Task | None = None
+
+    def start(self) -> None:
+        if self._task is None:
+            self._task = asyncio.create_task(self._run())
+
+    async def stop(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+            self._task = None
+
+    def submit(self, session_id: str, text: str, idempotency_key: str | None) -> Job:
+        if idempotency_key:
+            existing = self.store.find_job_by_idempotency(session_id, idempotency_key)
+            if existing is not None:
+                job = self.jobs.get(existing["id"])
+                if job is not None:
+                    return job
+        job = Job(id=uuid.uuid4().hex, session_id=session_id, text=text)
+        self.store.create_job(job.id, session_id, idempotency_key)
+        self.jobs[job.id] = job
+        try:
+            self._queue.put_nowait(job)
+        except asyncio.QueueFull:
+            self._set_state(job, JobState.FAILED, "queue_full", "job queue is full")
+            raise
+        self._emit(job, "job.status", {"state": job.state.value})
+        return job
+
+    def cancel(self, job_id: str) -> bool:
+        job = self.jobs.get(job_id)
+        if job is None or is_terminal(job.state):
+            return False
+        job.cancel_event.set()
+        if job.state == JobState.QUEUED:
+            self._set_state(job, JobState.CANCELLED, "cancelled", "cancelled in queue")
+        return True
+
+    def subscribe(self, job_id: str) -> tuple[Job, asyncio.Queue] | None:
+        job = self.jobs.get(job_id)
+        if job is None:
+            return None
+        queue: asyncio.Queue = asyncio.Queue()
+        for event in job.history:
+            queue.put_nowait(event)
+        if is_terminal(job.state):
+            queue.put_nowait(EVENT_STREAM_END)
+        else:
+            job.subscribers.append(queue)
+        return job, queue
+
+    async def _run(self) -> None:
+        while True:
+            job = await self._queue.get()
+            if is_terminal(job.state):
+                continue
+            try:
+                await self._execute(job)
+            except AdapterError as error:
+                self._set_state(job, error.state, error.state.value, error.diagnostic)
+            except Exception as error:  # noqa: BLE001
+                logger.exception("job %s failed", job.id)
+                self._set_state(job, JobState.FAILED, "internal_error", str(error))
+
+    async def _execute(self, job: Job) -> None:
+        settings = self.settings
+        self._set_state(job, JobState.PREPARING_BROWSER)
+        await self.browser.start()
+        page = await self.browser.page()
+        if not await self.adapter.detect_page(page):
+            await page.goto(self.adapter.target_url, wait_until="domcontentloaded")
+
+        self._set_state(job, JobState.CHECKING_PAGE)
+        readiness = await self.adapter.inspect_readiness(page)
+        if readiness != "ready":
+            state = JobState(readiness)
+            raise AdapterError(state, f"page not ready: {readiness}")
+
+        if job.cancel_event.is_set():
+            raise AdapterError(JobState.CANCELLED, "cancelled before typing")
+
+        self._set_state(job, JobState.TYPING)
+        await self.adapter.send_message(page, job.text)
+        self._set_state(job, JobState.SUBMITTED)
+        self._set_state(job, JobState.WAITING_FOR_RESPONSE)
+
+        started = False
+
+        async def on_delta(delta: str) -> None:
+            nonlocal started
+            if not started:
+                started = True
+                self._set_state(job, JobState.STREAMING)
+                self._emit(job, "response.started", {})
+            self._emit(job, "response.delta", {"text": delta})
+
+        outcome = await self.adapter.observe_response(
+            page,
+            on_delta,
+            job.cancel_event,
+            start_timeout_s=settings.response_start_timeout_s,
+            total_timeout_s=settings.response_total_timeout_s,
+            stable_window_s=settings.response_stable_window_s,
+            poll_interval_s=settings.poll_interval_s,
+        )
+        job.final_text = outcome.text
+        self._emit(
+            job,
+            "response.completed",
+            {"text": outcome.text, "completion_signal": outcome.completion_signal},
+        )
+        self._set_state(job, JobState.COMPLETED)
+
+    def _set_state(
+        self,
+        job: Job,
+        state: JobState,
+        error_kind: str | None = None,
+        diagnostic: str | None = None,
+    ) -> None:
+        job.state = state
+        job.error_kind = error_kind or job.error_kind
+        job.diagnostic = diagnostic or job.diagnostic
+        self.store.update_job(job.id, state, error_kind, diagnostic)
+        logger.info("job=%s state=%s error=%s", job.id, state.value, error_kind or "-")
+        payload: dict[str, Any] = {"state": state.value}
+        if error_kind:
+            payload["error_kind"] = error_kind
+        if diagnostic:
+            payload["diagnostic"] = diagnostic
+        if state == JobState.HUMAN_ACTION_REQUIRED:
+            self._emit(job, "human_action.required", payload)
+        elif state in {
+            JobState.FAILED,
+            JobState.TIMEOUT,
+            JobState.SITE_CHANGED,
+            JobState.LOGIN_REQUIRED,
+            JobState.RATE_LIMITED,
+            JobState.CANCELLED,
+        }:
+            self._emit(job, "job.failed", payload)
+        else:
+            self._emit(job, "job.status", payload)
+        if is_terminal(state):
+            self._finish(job)
+
+    def _emit(self, job: Job, event: str, data: dict[str, Any]) -> None:
+        message = {"event": event, "data": data}
+        job.history.append(message)
+        for queue in job.subscribers:
+            queue.put_nowait(message)
+
+    def _finish(self, job: Job) -> None:
+        for queue in job.subscribers:
+            queue.put_nowait(EVENT_STREAM_END)
+        job.subscribers.clear()

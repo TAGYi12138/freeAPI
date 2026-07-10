@@ -1,0 +1,161 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import secrets
+import uuid
+from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator
+
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from . import __version__
+from .adapters import ADAPTERS
+from .browser import BrowserController
+from .config import MAX_MESSAGE_CHARS, Settings, load_or_create_token
+from .state import is_terminal
+from .store import Store
+from .worker import EVENT_STREAM_END, Worker
+
+
+class CreateSessionRequest(BaseModel):
+    adapter: str = "bailian"
+
+
+class SendMessageRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
+    idempotency_key: str | None = Field(default=None, max_length=128)
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings()
+    token = load_or_create_token()
+
+    store = Store(settings.db_path)
+    browser = BrowserController(settings.profile_dir, headless=settings.headless)
+    adapter_cls = ADAPTERS["bailian"]
+    worker = Worker(settings, browser, adapter_cls(), store)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        worker.start()
+        try:
+            yield
+        finally:
+            await worker.stop()
+            await browser.stop()
+            store.close()
+
+    app = FastAPI(title="freeAPI local gateway", version=__version__, lifespan=lifespan)
+    app.state.settings = settings
+    app.state.worker = worker
+    app.state.browser = browser
+    app.state.store = store
+
+    async def require_token(request: Request) -> None:
+        origin = request.headers.get("origin")
+        if origin is not None:
+            raise HTTPException(status_code=403, detail="browser origins not allowed")
+        header = request.headers.get("authorization", "")
+        expected = f"Bearer {token}"
+        if not secrets.compare_digest(header, expected):
+            raise HTTPException(status_code=401, detail="invalid or missing token")
+
+    @app.get("/health")
+    async def health() -> dict[str, Any]:
+        return {"status": "ok", "version": __version__}
+
+    @app.get("/v1/browser/status", dependencies=[Depends(require_token)])
+    async def browser_status() -> dict[str, Any]:
+        if not browser.running:
+            return {"browser": "stopped", "page": None}
+        page = await browser.page()
+        readiness = await worker.adapter.inspect_readiness(page)
+        return {"browser": "running", "page": readiness}
+
+    @app.post("/v1/sessions", dependencies=[Depends(require_token)])
+    async def create_session(body: CreateSessionRequest) -> dict[str, Any]:
+        if body.adapter not in ADAPTERS:
+            raise HTTPException(status_code=400, detail="unknown adapter")
+        session_id = uuid.uuid4().hex
+        store.create_session(session_id, body.adapter)
+        return {"id": session_id, "adapter": body.adapter}
+
+    @app.get("/v1/sessions/{session_id}", dependencies=[Depends(require_token)])
+    async def get_session(session_id: str) -> dict[str, Any]:
+        row = store.get_session(session_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        return {
+            "id": row["id"],
+            "adapter": row["adapter_id"],
+            "state": row["state"],
+        }
+
+    @app.post(
+        "/v1/sessions/{session_id}/messages",
+        dependencies=[Depends(require_token)],
+    )
+    async def send_message(session_id: str, body: SendMessageRequest) -> dict[str, Any]:
+        if store.get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        try:
+            job = worker.submit(session_id, body.text, body.idempotency_key)
+        except asyncio.QueueFull:
+            raise HTTPException(status_code=429, detail="job queue is full")
+        return {"job_id": job.id, "state": job.state.value}
+
+    @app.get("/v1/jobs/{job_id}", dependencies=[Depends(require_token)])
+    async def get_job(job_id: str) -> dict[str, Any]:
+        job = worker.jobs.get(job_id)
+        if job is not None:
+            return {
+                "id": job.id,
+                "session_id": job.session_id,
+                "state": job.state.value,
+                "error_kind": job.error_kind,
+                "diagnostic": job.diagnostic,
+                "final_text": job.final_text if is_terminal(job.state) else None,
+            }
+        row = store.get_job(job_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="job not found")
+        return {
+            "id": row["id"],
+            "session_id": row["session_id"],
+            "state": row["state"],
+            "error_kind": row["error_kind"],
+            "diagnostic": row["diagnostic"],
+            "final_text": None,
+        }
+
+    @app.get("/v1/jobs/{job_id}/events", dependencies=[Depends(require_token)])
+    async def job_events(job_id: str) -> StreamingResponse:
+        subscription = worker.subscribe(job_id)
+        if subscription is None:
+            raise HTTPException(status_code=404, detail="job not found")
+        _job, queue = subscription
+
+        async def stream():
+            while True:
+                message = await queue.get()
+                yield (
+                    f"event: {message['event']}\n"
+                    f"data: {json.dumps(message['data'], ensure_ascii=False)}\n\n"
+                )
+                if message is EVENT_STREAM_END or message["event"] == "stream.end":
+                    return
+
+        return StreamingResponse(stream(), media_type="text/event-stream")
+
+    @app.post("/v1/jobs/{job_id}/cancel", dependencies=[Depends(require_token)])
+    async def cancel_job(job_id: str) -> dict[str, Any]:
+        job = worker.jobs.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="job not found")
+        accepted = worker.cancel(job_id)
+        return {"job_id": job_id, "accepted": accepted, "state": job.state.value}
+
+    return app

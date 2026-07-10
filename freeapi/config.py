@@ -1,0 +1,46 @@
+from __future__ import annotations
+
+import os
+import secrets
+from dataclasses import dataclass, field
+from pathlib import Path
+
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 8765
+
+APP_DIR = Path(os.environ.get("FREEAPI_HOME", Path.home() / ".freeapi"))
+DEFAULT_PROFILE_DIR = APP_DIR / "profiles" / "bailian"
+TOKEN_FILE = APP_DIR / "token"
+DB_FILE = APP_DIR / "freeapi.db"
+
+MAX_MESSAGE_CHARS = 8000
+MAX_QUEUE_SIZE = 16
+
+
+@dataclass
+class Settings:
+    host: str = DEFAULT_HOST
+    port: int = DEFAULT_PORT
+    profile_dir: Path = field(default_factory=lambda: DEFAULT_PROFILE_DIR)
+    db_path: Path = field(default_factory=lambda: DB_FILE)
+    headless: bool = False
+    response_start_timeout_s: float = 30.0
+    response_total_timeout_s: float = 300.0
+    response_stable_window_s: float = 3.0
+    poll_interval_s: float = 0.4
+
+
+def load_or_create_token() -> str:
+    """Return the local access token, creating one on first use."""
+    env_token = os.environ.get("FREEAPI_TOKEN")
+    if env_token:
+        return env_token
+    if TOKEN_FILE.exists():
+        token = TOKEN_FILE.read_text(encoding="utf-8").strip()
+        if token:
+            return token
+    APP_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    token = secrets.token_urlsafe(32)
+    TOKEN_FILE.write_text(token, encoding="utf-8")
+    TOKEN_FILE.chmod(0o600)
+    return token
