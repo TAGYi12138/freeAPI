@@ -169,6 +169,99 @@ def _sniff_headers(headers: dict) -> dict:
     }
 
 
+# Injected before any page script runs. It wraps fetch / EventSource / XHR so
+# that streaming (SSE) response bodies — which Playwright's response.text()
+# cannot read while the connection stays open — are teed into a global buffer
+# we read back at the end. Credential headers are never recorded here.
+_SNIFF_INIT_JS = r"""
+(() => {
+  if (window.__freeapiSniff) return;
+  const store = [];
+  window.__freeapiSniff = store;
+  const REDACT = new Set([
+    'cookie', 'authorization', 'set-cookie', 'x-csrf-token',
+  ]);
+  const cleanHeaders = (h) => {
+    const out = {};
+    try {
+      if (h && typeof h.forEach === 'function') {
+        h.forEach((v, k) => {
+          out[k] = REDACT.has(String(k).toLowerCase()) ? '<redacted>' : v;
+        });
+      } else if (h && typeof h === 'object') {
+        for (const k of Object.keys(h)) {
+          out[k] = REDACT.has(k.toLowerCase()) ? '<redacted>' : h[k];
+        }
+      }
+    } catch (e) {}
+    return out;
+  };
+
+  const origFetch = window.fetch;
+  window.fetch = function (input, init) {
+    const url = typeof input === 'string' ? input : (input && input.url) || '';
+    const method =
+      (init && init.method) || (input && input.method) || 'GET';
+    const body = (init && init.body) || null;
+    const rec = {
+      via: 'fetch',
+      url,
+      method,
+      body: typeof body === 'string' ? body.slice(0, 20000) : null,
+      headers: cleanHeaders(init && init.headers),
+      chunks: [],
+      done: false,
+    };
+    store.push(rec);
+    return origFetch.apply(this, arguments).then((resp) => {
+      try {
+        rec.status = resp.status;
+        const ct = resp.headers.get('content-type') || '';
+        rec.contentType = ct;
+        if (
+          resp.body &&
+          (ct.includes('event-stream') ||
+            ct.includes('json') ||
+            ct.includes('text'))
+        ) {
+          const cloned = resp.clone();
+          const reader = cloned.body.getReader();
+          const dec = new TextDecoder();
+          const pump = () =>
+            reader.read().then(({ done, value }) => {
+              if (done) {
+                rec.done = true;
+                return;
+              }
+              if (rec.chunks.join('').length < 40000) {
+                rec.chunks.push(dec.decode(value, { stream: true }));
+              }
+              return pump();
+            });
+          pump().catch(() => {});
+        }
+      } catch (e) {}
+      return resp;
+    });
+  };
+
+  const OrigES = window.EventSource;
+  if (OrigES) {
+    window.EventSource = function (url, config) {
+      const rec = { via: 'eventsource', url, method: 'GET', chunks: [] };
+      store.push(rec);
+      const es = new OrigES(url, config);
+      es.addEventListener('message', (ev) => {
+        if (rec.chunks.join('').length < 40000) rec.chunks.push(ev.data);
+      });
+      return es;
+    };
+    window.EventSource.prototype = OrigES.prototype;
+  }
+})();
+"""
+
+
 async def _sniff(profile: Path, out: Path, seconds: int) -> int:
     from .adapters.bailian import EXPERIENCE_URL, BailianAdapter
     from .browser import BrowserController
@@ -218,6 +311,7 @@ async def _sniff(profile: Path, out: Path, seconds: int) -> int:
     page.on("request", on_request)
     page.on("response", lambda r: asyncio.create_task(on_response(r)))
 
+    await page.add_init_script(_SNIFF_INIT_JS)
     await page.goto(EXPERIENCE_URL, wait_until="domcontentloaded")
     adapter = BailianAdapter()
     try:
@@ -235,9 +329,20 @@ async def _sniff(profile: Path, out: Path, seconds: int) -> int:
         await asyncio.sleep(1)
         remaining -= 1
 
+    injected: list = []
+    if controller.running:
+        try:
+            injected = await page.evaluate("() => window.__freeapiSniff || []")
+        except Exception:
+            injected = []
+    for rec in injected:
+        rec["kind"] = "injected"
+        records.append(rec)
+
     out.write_text(json.dumps(records, ensure_ascii=False, indent=1), encoding="utf-8")
     print(
-        f"已写入 {len(records)} 条记录到 {out}（cookie/authorization 已脱敏）。",
+        f"已写入 {len(records)} 条记录（含 {len(injected)} 条页面内捕获）到 {out}"
+        "（cookie/authorization 已脱敏）。",
         file=sys.stderr,
     )
     await controller.stop()
