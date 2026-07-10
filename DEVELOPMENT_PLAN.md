@@ -543,15 +543,19 @@ MVP 必须同时满足：
 
 ## 20. 开发环境与自动化计划
 
-当前仓库尚未确定可执行脚本，因此暂不创建环境 blueprint。完成项目脚手架并
-实际验证命令后，应将以下信息写入仓库文档和环境配置：
+阶段 0 使用 Node.js 24、npm、TypeScript 和 Playwright。当前已验证的命令：
 
-- 固定的 Node.js LTS 版本。
-- 增量依赖安装命令。
-- lint、类型检查、单元测试、构建和启动命令。
-- Playwright 浏览器安装步骤。
-- 真实站点测试所需的手工登录和显式触发说明。
-- pre-commit 或 Git hooks 的安装命令（若项目决定采用）。
+```text
+npm install
+npm run prepare:browsers
+npm run typecheck
+npm test
+npm run build
+npm run probe:bailian -- --headless
+```
+
+真实站点的写操作测试仍需用户手工登录并显式触发。项目当前没有 pre-commit
+或 Git hooks；后续引入时应同时更新安装文档和环境配置。
 
 环境配置只能记录本地已验证、可重复执行的命令，不能写入账号、Cookie 或访问令牌。
 
