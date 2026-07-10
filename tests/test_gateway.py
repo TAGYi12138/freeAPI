@@ -74,6 +74,34 @@ def test_message_to_missing_session(client):
     assert response.status_code == 404
 
 
+def test_models_endpoint(client):
+    assert client.get("/v1/models").status_code == 401
+    response = client.get("/v1/models", headers=AUTH)
+    assert response.status_code == 200
+    assert response.json()["data"][0]["id"] == "bailian"
+
+
+def test_chat_completions_validation(client):
+    empty = client.post(
+        "/v1/chat/completions",
+        json={"messages": [{"role": "user", "content": ""}]},
+        headers=AUTH,
+    )
+    assert empty.status_code == 400
+
+    too_long = client.post(
+        "/v1/chat/completions",
+        json={"messages": [{"role": "user", "content": "x" * 9000}]},
+        headers=AUTH,
+    )
+    assert too_long.status_code == 400
+
+    no_messages = client.post(
+        "/v1/chat/completions", json={"messages": []}, headers=AUTH
+    )
+    assert no_messages.status_code == 422
+
+
 def test_token_env_override(monkeypatch):
     monkeypatch.setenv("FREEAPI_TOKEN", "abc")
     assert load_or_create_token() == "abc"

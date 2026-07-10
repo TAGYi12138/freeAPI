@@ -27,6 +27,8 @@ class Job:
     error_kind: str | None = None
     diagnostic: str | None = None
     final_text: str | None = None
+    final_reasoning: str | None = None
+    fresh_tab: bool = False
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
     subscribers: list[asyncio.Queue] = field(default_factory=list)
     history: list[dict[str, Any]] = field(default_factory=list)
@@ -63,14 +65,22 @@ class Worker:
                 pass
             self._task = None
 
-    def submit(self, session_id: str, text: str, idempotency_key: str | None) -> Job:
+    def submit(
+        self,
+        session_id: str,
+        text: str,
+        idempotency_key: str | None,
+        fresh_tab: bool = False,
+    ) -> Job:
         if idempotency_key:
             existing = self.store.find_job_by_idempotency(session_id, idempotency_key)
             if existing is not None:
                 job = self.jobs.get(existing["id"])
                 if job is not None:
                     return job
-        job = Job(id=uuid.uuid4().hex, session_id=session_id, text=text)
+        job = Job(
+            id=uuid.uuid4().hex, session_id=session_id, text=text, fresh_tab=fresh_tab
+        )
         self.store.create_job(job.id, session_id, idempotency_key)
         self.jobs[job.id] = job
         try:
@@ -132,7 +142,6 @@ class Worker:
         return readiness
 
     async def _execute(self, job: Job) -> None:
-        settings = self.settings
         self._set_state(job, JobState.PREPARING_BROWSER)
         try:
             await self.browser.start()
@@ -142,7 +151,24 @@ class Worker:
                 "browser failed to start (profile may be locked by another "
                 f"Chrome instance): {error}",
             )
-        page = await self.browser.page()
+        # A fresh tab gives the job a brand-new conversation (used by the
+        # OpenAI-compatible endpoint, whose protocol is stateless); the
+        # default reuses the persistent working page and its context.
+        if job.fresh_tab:
+            page = await self.browser.new_page()
+        else:
+            page = await self.browser.page()
+        try:
+            await self._converse(job, page)
+        finally:
+            if job.fresh_tab and not page.is_closed():
+                try:
+                    await page.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    async def _converse(self, job: Job, page: Any) -> None:
+        settings = self.settings
         if not await self.adapter.detect_page(page):
             await page.goto(self.adapter.target_url, wait_until="domcontentloaded")
 
@@ -180,6 +206,7 @@ class Worker:
             poll_interval_s=settings.poll_interval_s,
         )
         job.final_text = outcome.text
+        job.final_reasoning = outcome.reasoning
         self._emit(
             job,
             "response.completed",

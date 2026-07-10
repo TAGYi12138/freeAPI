@@ -24,6 +24,11 @@ def main(argv: list[str] | None = None) -> int:
     serve = sub.add_parser("serve", help="start the local gateway")
     serve.add_argument("--port", type=int, default=DEFAULT_PORT)
     serve.add_argument("--profile", type=Path, default=DEFAULT_PROFILE_DIR)
+    serve.add_argument(
+        "--headless",
+        action="store_true",
+        help="run the browser headless (may trigger extra anti-bot checks)",
+    )
 
     open_cmd = sub.add_parser(
         "open", help="open the Bailian page in the dedicated browser for manual login"
@@ -72,7 +77,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(name)s %(message)s")
 
     if args.command == "serve":
-        return _serve(args.port, args.profile)
+        return _serve(args.port, args.profile, headless=args.headless)
     if args.command == "open":
         return asyncio.run(_open(args.profile))
     if args.command == "send":
@@ -87,14 +92,14 @@ def main(argv: list[str] | None = None) -> int:
     return 1
 
 
-def _serve(port: int, profile: Path) -> int:
+def _serve(port: int, profile: Path, headless: bool = False) -> int:
     import uvicorn
 
     from .gateway import create_app
 
     load_or_create_token()
     print(f"访问令牌可通过 `freeapi token` 查看；服务只监听 {DEFAULT_HOST}。")
-    settings = Settings(port=port, profile_dir=profile)
+    settings = Settings(port=port, profile_dir=profile, headless=headless)
     uvicorn.run(create_app(settings), host=DEFAULT_HOST, port=port, log_level="info")
     return 0
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
+import time
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
@@ -15,6 +16,13 @@ from . import __version__
 from .adapters import ADAPTERS
 from .browser import BrowserController
 from .config import MAX_MESSAGE_CHARS, Settings, load_or_create_token
+from .openai_compat import (
+    MODEL_ID,
+    build_prompt,
+    chunk,
+    completion,
+    completion_id,
+)
 from .state import is_terminal
 from .store import Store
 from .worker import EVENT_STREAM_END, Worker
@@ -27,6 +35,17 @@ class CreateSessionRequest(BaseModel):
 class SendMessageRequest(BaseModel):
     text: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
     idempotency_key: str | None = Field(default=None, max_length=128)
+
+
+class ChatMessage(BaseModel):
+    role: str = "user"
+    content: Any = None
+
+
+class ChatCompletionRequest(BaseModel):
+    model: str = MODEL_ID
+    messages: list[ChatMessage] = Field(min_length=1)
+    stream: bool = False
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -151,6 +170,102 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
                 if message is EVENT_STREAM_END or message["event"] == "stream.end":
                     return
+
+        return StreamingResponse(stream(), media_type="text/event-stream")
+
+    @app.get("/v1/models", dependencies=[Depends(require_token)])
+    async def list_models() -> dict[str, Any]:
+        return {
+            "object": "list",
+            "data": [
+                {
+                    "id": MODEL_ID,
+                    "object": "model",
+                    "created": int(time.time()),
+                    "owned_by": "freeapi",
+                }
+            ],
+        }
+
+    @app.post("/v1/chat/completions", dependencies=[Depends(require_token)])
+    async def chat_completions(body: ChatCompletionRequest) -> Any:
+        prompt = build_prompt([m.model_dump() for m in body.messages])
+        if not prompt:
+            raise HTTPException(status_code=400, detail="messages contain no text")
+        if len(prompt) > MAX_MESSAGE_CHARS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"flattened prompt exceeds {MAX_MESSAGE_CHARS} characters",
+            )
+
+        # Stateless protocol -> every request runs in its own fresh tab,
+        # i.e. a brand-new page conversation.
+        session_id = uuid.uuid4().hex
+        store.create_session(session_id, "bailian")
+        try:
+            job = worker.submit(session_id, prompt, None, fresh_tab=True)
+        except asyncio.QueueFull:
+            raise HTTPException(status_code=429, detail="job queue is full")
+        subscription = worker.subscribe(job.id)
+        assert subscription is not None
+        _job, queue = subscription
+
+        cid = completion_id()
+        model = body.model
+
+        if not body.stream:
+            content = ""
+            reasoning = ""
+            failure: dict[str, Any] | None = None
+            while True:
+                message = await queue.get()
+                event = message["event"]
+                if event == "response.completed":
+                    content = message["data"].get("text", "")
+                    reasoning = message["data"].get("reasoning", "")
+                elif event in {"job.failed", "human_action.required"}:
+                    failure = message["data"]
+                elif message is EVENT_STREAM_END or event == "stream.end":
+                    break
+            if failure is not None:
+                raise HTTPException(
+                    status_code=502,
+                    detail={
+                        "error_kind": failure.get("error_kind"),
+                        "message": failure.get("diagnostic", "generation failed"),
+                    },
+                )
+            return completion(cid, model, content, reasoning)
+
+        async def stream():
+            def sse(payload: dict[str, Any]) -> str:
+                return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+            yield sse(chunk(cid, model, {"role": "assistant"}))
+            while True:
+                message = await queue.get()
+                event = message["event"]
+                data = message["data"]
+                if event == "response.delta":
+                    if data.get("channel") == "reasoning":
+                        delta = {"reasoning_content": data["text"]}
+                    else:
+                        delta = {"content": data["text"]}
+                    yield sse(chunk(cid, model, delta))
+                elif event == "response.completed":
+                    yield sse(chunk(cid, model, {}, finish_reason="stop"))
+                elif event in {"job.failed", "human_action.required"}:
+                    yield sse(
+                        {
+                            "error": {
+                                "message": data.get("diagnostic", "generation failed"),
+                                "type": data.get("error_kind", "generation_failed"),
+                            }
+                        }
+                    )
+                elif message is EVENT_STREAM_END or event == "stream.end":
+                    break
+            yield "data: [DONE]\n\n"
 
         return StreamingResponse(stream(), media_type="text/event-stream")
 
