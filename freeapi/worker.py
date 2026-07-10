@@ -118,7 +118,14 @@ class Worker:
     async def _execute(self, job: Job) -> None:
         settings = self.settings
         self._set_state(job, JobState.PREPARING_BROWSER)
-        await self.browser.start()
+        try:
+            await self.browser.start()
+        except Exception as error:
+            raise AdapterError(
+                JobState.FAILED,
+                "browser failed to start (profile may be locked by another "
+                f"Chrome instance): {error}",
+            )
         page = await self.browser.page()
         if not await self.adapter.detect_page(page):
             await page.goto(self.adapter.target_url, wait_until="domcontentloaded")

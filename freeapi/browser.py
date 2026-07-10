@@ -13,11 +13,18 @@ from playwright.async_api import (
 class BrowserController:
     """Owns a dedicated, visible Chromium with an isolated user profile."""
 
-    def __init__(self, profile_dir: Path, headless: bool = False) -> None:
+    def __init__(
+        self,
+        profile_dir: Path,
+        headless: bool = False,
+        target_url_fragment: str = "",
+    ) -> None:
         self.profile_dir = profile_dir
         self.headless = headless
+        self.target_url_fragment = target_url_fragment
         self._playwright: Playwright | None = None
         self._context: BrowserContext | None = None
+        self._page: Page | None = None
 
     @property
     def running(self) -> bool:
@@ -37,14 +44,39 @@ class BrowserController:
 
     def _on_close(self, _context: BrowserContext) -> None:
         self._context = None
+        self._page = None
 
     async def page(self) -> Page:
+        """Return the dedicated working page.
+
+        Keeps a stable page handle across calls so stray tabs (e.g. an
+        about:blank page opened by the site or by Chromium itself) are never
+        picked up by mistake. Prefers an existing tab already on the target
+        site, then any non-blank tab.
+        """
         if self._context is None:
             raise RuntimeError("browser is not running")
-        pages = self._context.pages
-        return pages[0] if pages else await self._context.new_page()
+        if self._page is not None and not self._page.is_closed():
+            return self._page
+        pages = [p for p in self._context.pages if not p.is_closed()]
+        chosen: Page | None = None
+        if self.target_url_fragment:
+            for candidate in pages:
+                if self.target_url_fragment in candidate.url:
+                    chosen = candidate
+                    break
+        if chosen is None:
+            for candidate in pages:
+                if candidate.url not in ("", "about:blank"):
+                    chosen = candidate
+                    break
+        if chosen is None:
+            chosen = pages[0] if pages else await self._context.new_page()
+        self._page = chosen
+        return chosen
 
     async def stop(self) -> None:
+        self._page = None
         if self._context is not None:
             context, self._context = self._context, None
             try:

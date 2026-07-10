@@ -21,10 +21,10 @@ INPUT_SELECTOR = f'textarea[placeholder*="{INPUT_PLACEHOLDER_FRAGMENT}"]'
 SEND_BUTTON_SELECTOR = "button.efm_ant-sender-actions-btn"
 
 # Login popup that may appear when sending; closing it via its close anchor
-# is enough to keep chatting.
+# is enough to keep chatting. The selector is scoped to the login wrapper so
+# it can never match anchors in the main page.
 LOGIN_POPUP_CLOSE_SELECTORS = [
     ".aliyun-login-component-wrapper a.fl-dialog-close",
-    "xpath=/html/body/div[6]/div/div[2]/a",
 ]
 
 STOP_SELECTORS = [

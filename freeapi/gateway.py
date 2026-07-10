@@ -34,8 +34,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     token = load_or_create_token()
 
     store = Store(settings.db_path)
-    browser = BrowserController(settings.profile_dir, headless=settings.headless)
     adapter_cls = ADAPTERS["bailian"]
+    browser = BrowserController(
+        settings.profile_dir,
+        headless=settings.headless,
+        target_url_fragment="bailian.console.aliyun.com",
+    )
     worker = Worker(settings, browser, adapter_cls(), store)
 
     @asynccontextmanager
