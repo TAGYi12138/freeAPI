@@ -212,8 +212,8 @@ class BailianAdapter(ProviderAdapter):
 
             await asyncio.sleep(poll_interval_s)
             await self.dismiss_login_popup(page)
-            body_text = await self._body_text(page)
-            if any(k in body_text for k in RATE_LIMIT_KEYWORDS):
+            alert_text = await self._chat_alert_text(page)
+            if any(k in alert_text for k in RATE_LIMIT_KEYWORDS):
                 raise AdapterError(JobState.RATE_LIMITED, "rate limit text detected")
             latest = await self._latest_assistant(page)
             if latest is None or not latest["id"]:
@@ -273,6 +273,27 @@ class BailianAdapter(ProviderAdapter):
             except Exception:
                 continue
         return False
+
+    async def _chat_alert_text(self, page: Page) -> str:
+        """Text from toast/notification popups only. Rate-limit keywords
+        must not be scanned against the whole page (the console sidebar has
+        a permanent \"限流提额\" menu entry) nor against chat bubbles (the
+        model's own reply may legitimately mention these words)."""
+        try:
+            return await page.evaluate(
+                """() => {
+  const parts = [];
+  document
+    .querySelectorAll(
+      '[class*="ant-message"], [class*="ant-notification"], ' +
+        '[class*="toast" i], [class*="alert" i]'
+    )
+    .forEach((el) => parts.push(el.innerText || ''));
+  return parts.join('\\n');
+}"""
+            )
+        except Exception:
+            return ""
 
     async def _body_text(self, page: Page) -> str:
         """Visible body text, excluding the aliyun login component whose
