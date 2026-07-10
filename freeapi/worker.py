@@ -117,12 +117,14 @@ class Worker:
                 self._set_state(job, JobState.FAILED, "internal_error", str(error))
 
     async def _wait_ready(self, page: Any, job: Job, timeout_s: float) -> str:
-        """Poll page readiness while the SPA renders; login_required and
-        human_action_required fail fast, site_changed keeps polling until
-        the timeout in case the page is still loading."""
+        """Poll page readiness while the SPA renders; only login_required
+        fails fast. site_changed and human_action_required keep polling
+        until the timeout, since a still-loading page can transiently look
+        like either before the chat input renders."""
+        retriable = ("site_changed", "human_action_required")
         deadline = time.monotonic() + timeout_s
         readiness = await self.adapter.inspect_readiness(page)
-        while readiness == "site_changed" and time.monotonic() < deadline:
+        while readiness in retriable and time.monotonic() < deadline:
             if job.cancel_event.is_set():
                 raise AdapterError(JobState.CANCELLED, "cancelled while waiting")
             await asyncio.sleep(0.5)

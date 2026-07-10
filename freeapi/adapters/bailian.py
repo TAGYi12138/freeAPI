@@ -32,7 +32,9 @@ STOP_SELECTORS = [
     '[class*="stop" i]',
 ]
 
-HUMAN_ACTION_KEYWORDS = ["验证码", "安全验证", "异常访问", "访问受限"]
+# Note: bare "验证码" is excluded — the console's product drawer contains a
+# permanent "验证码" product link that would cause false positives.
+HUMAN_ACTION_KEYWORDS = ["安全验证", "异常访问", "访问受限", "滑动验证"]
 RATE_LIMIT_KEYWORDS = ["额度不足", "次数已用完", "请求过于频繁", "限流"]
 
 # The bubble list renders newest-first (order-desc). The latest assistant
@@ -273,7 +275,21 @@ class BailianAdapter(ProviderAdapter):
         return False
 
     async def _body_text(self, page: Page) -> str:
+        """Visible body text, excluding the aliyun login component whose
+        markup contains verification wording that must not be mistaken
+        for a captcha/blocked-page signal."""
         try:
-            return await page.evaluate("() => document.body.innerText || ''")
+            return await page.evaluate(
+                """() => {
+  let text = document.body.innerText || '';
+  document
+    .querySelectorAll('.aliyun-login-component-wrapper')
+    .forEach((el) => {
+      const t = el.innerText;
+      if (t) text = text.split(t).join('');
+    });
+  return text;
+}"""
+            )
         except Exception:
             return ""
