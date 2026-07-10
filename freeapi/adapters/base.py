@@ -9,7 +9,13 @@ from playwright.async_api import Page
 
 from ..state import JobState
 
-DeltaCallback = Callable[[str], Awaitable[None]]
+# Streamed reply chunks are tagged by channel: the model's visible answer or
+# its deep-thinking ("reasoning") trace.
+CHANNEL_ANSWER = "answer"
+CHANNEL_REASONING = "reasoning"
+
+# on_delta(text, channel) — channel is one of CHANNEL_ANSWER / CHANNEL_REASONING.
+DeltaCallback = Callable[[str, str], Awaitable[None]]
 
 
 class AdapterError(Exception):
@@ -25,6 +31,7 @@ class AdapterError(Exception):
 class AdapterOutcome:
     text: str
     completion_signal: str
+    reasoning: str = ""
 
 
 class ProviderAdapter(ABC):

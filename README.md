@@ -45,6 +45,14 @@ freeapi serve
 
 ```bash
 freeapi send "你好"
+freeapi send "你好" --think   # 同时打印思考过程
+```
+
+3. 多轮对话（REPL，流式输出思考 + 回复，上下文由页面会话自动保持）：
+
+```bash
+freeapi chat            # /exit 或 Ctrl+C 退出
+freeapi chat --no-think # 隐藏思考过程
 ```
 
 查看本地访问令牌：`freeapi token`（令牌保存在 `~/.freeapi/token`）。
