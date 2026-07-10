@@ -1,0 +1,48 @@
+import json
+
+from freeapi.adapters.bailian import parse_sse_answer
+
+
+def _snapshot(deepthink: str, answer: str) -> str:
+    content_list = [
+        {"jsonPath": "/contentList/0/type", "content": "DeepThink"},
+        {"jsonPath": "/contentList/0/content", "content": deepthink},
+        {"jsonPath": "/contentList/0/status", "content": "RUNNING"},
+        {"jsonPath": "/contentList/1/type", "content": "text"},
+        {"jsonPath": "/contentList/1/content", "content": answer},
+    ]
+    inner = json.dumps({"data": {"messageList": [{"contentList": content_list}]}})
+    outer = json.dumps({"data": [{"type": "JSON_TEXT", "value": inner}]})
+    return "data:" + outer
+
+
+def test_parse_sse_answer_skips_deepthink_and_takes_last_snapshot() -> None:
+    raw = "\n\n".join(
+        [
+            _snapshot("thinking...", "你好"),
+            _snapshot("thinking done", "你好！有什么我可以帮你的吗？"),
+        ]
+    )
+    assert parse_sse_answer(raw) == "你好！有什么我可以帮你的吗？"
+
+
+def test_parse_sse_answer_ignores_malformed_lines() -> None:
+    raw = "\n".join(
+        [
+            "event: ping",
+            "data:not-json",
+            _snapshot("t", "final answer"),
+            "data:",
+        ]
+    )
+    assert parse_sse_answer(raw) == "final answer"
+
+
+def test_parse_sse_answer_empty_when_only_deepthink() -> None:
+    content_list = [
+        {"jsonPath": "/contentList/0/type", "content": "DeepThink"},
+        {"jsonPath": "/contentList/0/content", "content": "still reasoning"},
+    ]
+    inner = json.dumps({"data": {"messageList": [{"contentList": content_list}]}})
+    outer = json.dumps({"data": [{"type": "JSON_TEXT", "value": inner}]})
+    assert parse_sse_answer("data:" + outer) == ""
