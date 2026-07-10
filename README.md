@@ -4,51 +4,79 @@ freeAPI 是一个本地、单用户的 AI 网页自动化网关实验项目。
 
 ## 当前状态
 
-当前代码只完成第一步：
+Python 实现（`freeapi/` 包）已覆盖首版 MVP 的核心闭环：
 
-- 启动一个可见的专用 Playwright Chromium。
-- 使用独立持久化 profile 打开阿里云百炼模型体验页面。
-- 页面打开后停住，供用户直接查看和决定下一步。
+- 本地网关：只监听 `127.0.0.1`，所有业务端点要求本地访问令牌。
+- 浏览器控制器：可见专用 Chromium，独立持久化 profile。
+- 百炼适配器：页面识别、就绪检测、输入发送、新回复识别、增量提取、完成判定。
+- 任务状态机、串行队列、幂等键、取消和超时。
+- SQLite 最小状态存储（不保存提示词、回复、Cookie 或令牌）。
+- SSE 事件流：`job.status` / `response.started` / `response.delta` /
+  `response.completed` / `human_action.required` / `job.failed`。
 
-当前代码不会判断登录状态、查找输入框、输入或发送消息，也不会读取回复。
+原有 Node.js/TypeScript 代码（`src/`）保留为阶段 0 的页面导航 PoC。
 
 ## 环境要求
 
-- Node.js 24
-- npm
+- Python 3.10+
 - Playwright Chromium
 
 ## 安装
 
 ```bash
-nvm install
-nvm use
-npm install
-npm run prepare:browsers
+python -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+playwright install chromium
 ```
 
-## 打开百炼页面
+## 使用
+
+1. 打开专用浏览器并手工登录百炼：
 
 ```bash
-npm run open:bailian
+freeapi open
 ```
 
-页面打开后进程会保持运行。关闭浏览器窗口或在终端按 `Ctrl+C` 退出。
-
-指定独立 profile：
+2. 启动本地网关（另一个终端）：
 
 ```bash
-npm run open:bailian -- --profile ~/.freeapi/profiles/bailian
+freeapi serve
 ```
+
+3. 发送消息并流式接收回复：
+
+```bash
+freeapi send "你好"
+```
+
+查看本地访问令牌：`freeapi token`（令牌保存在 `~/.freeapi/token`）。
+
+### HTTP 接口
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| `GET` | `/health` | 进程健康状态 |
+| `GET` | `/v1/browser/status` | 浏览器和页面就绪状态 |
+| `POST` | `/v1/sessions` | 创建逻辑会话 |
+| `GET` | `/v1/sessions/{id}` | 查询会话状态 |
+| `POST` | `/v1/sessions/{id}/messages` | 提交消息（支持 `idempotency_key`） |
+| `GET` | `/v1/jobs/{id}` | 查询任务状态和最终文本 |
+| `GET` | `/v1/jobs/{id}/events` | 订阅 SSE 事件 |
+| `POST` | `/v1/jobs/{id}/cancel` | 取消排队或生成中任务 |
+
+除 `/health` 外均要求 `Authorization: Bearer <token>`。
 
 默认 profile 位于 `~/.freeapi/profiles/bailian`。不得将该目录提交、上传或共享。
 
 ## 开发检查
 
 ```bash
-npm run typecheck
-npm run build
+pytest
+python -m compileall freeapi
 ```
+
+旧的 TypeScript PoC 检查：`npm run typecheck && npm run build`。
 
 ## 安全与合规边界
 

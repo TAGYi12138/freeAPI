@@ -1,0 +1,79 @@
+import pytest
+
+pytest.importorskip("httpx")
+
+from fastapi.testclient import TestClient
+
+from freeapi.config import Settings, load_or_create_token
+from freeapi.gateway import create_app
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("FREEAPI_TOKEN", "test-token")
+    settings = Settings(
+        profile_dir=tmp_path / "profile",
+        db_path=tmp_path / "db.sqlite",
+    )
+    app = create_app(settings)
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+AUTH = {"Authorization": "Bearer test-token"}
+
+
+def test_health_is_public(client):
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+
+
+def test_requires_token(client):
+    assert client.post("/v1/sessions", json={}).status_code == 401
+    bad = {"Authorization": "Bearer wrong"}
+    assert client.post("/v1/sessions", json={}, headers=bad).status_code == 401
+
+
+def test_rejects_browser_origins(client):
+    headers = {**AUTH, "Origin": "https://example.com"}
+    response = client.post("/v1/sessions", json={}, headers=headers)
+    assert response.status_code == 403
+
+
+def test_session_create_and_get(client):
+    created = client.post("/v1/sessions", json={"adapter": "bailian"}, headers=AUTH)
+    assert created.status_code == 200
+    session_id = created.json()["id"]
+
+    fetched = client.get(f"/v1/sessions/{session_id}", headers=AUTH)
+    assert fetched.status_code == 200
+    assert fetched.json()["adapter"] == "bailian"
+
+    assert client.get("/v1/sessions/missing", headers=AUTH).status_code == 404
+
+
+def test_unknown_adapter_rejected(client):
+    response = client.post("/v1/sessions", json={"adapter": "nope"}, headers=AUTH)
+    assert response.status_code == 400
+
+
+def test_message_validation(client):
+    created = client.post("/v1/sessions", json={}, headers=AUTH)
+    session_id = created.json()["id"]
+    response = client.post(
+        f"/v1/sessions/{session_id}/messages", json={"text": ""}, headers=AUTH
+    )
+    assert response.status_code == 422
+
+
+def test_message_to_missing_session(client):
+    response = client.post(
+        "/v1/sessions/missing/messages", json={"text": "hi"}, headers=AUTH
+    )
+    assert response.status_code == 404
+
+
+def test_token_env_override(monkeypatch):
+    monkeypatch.setenv("FREEAPI_TOKEN", "abc")
+    assert load_or_create_token() == "abc"
