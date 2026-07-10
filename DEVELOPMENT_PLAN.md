@@ -549,9 +549,8 @@ MVP 必须同时满足：
 npm install
 npm run prepare:browsers
 npm run typecheck
-npm test
 npm run build
-npm run probe:bailian -- --headless
+npm run open:bailian
 ```
 
 真实站点的写操作测试仍需用户手工登录并显式触发。项目当前没有 pre-commit
@@ -585,3 +584,5 @@ npm run probe:bailian -- --headless
 - 百炼条款和特别说明要求遵守页面规则、账号权限和免费体验额度限制。
 - 若目标是稳定 API 式调用，应优先使用百炼官方 API Key/SDK，而不是网页自动化。
 - 在确认账号权限和允许用途前，不应实现批量、并发、远程托管或公开 API 包装。
+- 当前阶段只实现启动可见专用浏览器并导航到模型体验页面；查看页面后再决定
+  登录检测、输入定位、发送和回复读取如何继续。

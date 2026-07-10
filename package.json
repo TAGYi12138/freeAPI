@@ -10,9 +10,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && node --test dist/bailian/classify.test.js",
-    "check": "npm run typecheck && npm test",
-    "probe:bailian": "npm run build --silent && node dist/cli.js bailian",
+    "check": "npm run typecheck && npm run build",
+    "open:bailian": "npm run build --silent && node dist/cli.js bailian",
     "prepare:browsers": "playwright install chromium"
   },
   "dependencies": {

@@ -1,27 +1,16 @@
 # freeAPI
 
-freeAPI 是一个本地、单用户的 AI 网页自动化网关实验项目。当前阶段只提供阿里云
-百炼页面的**只读状态探针**：打开专用浏览器 profile，判断页面是否需要登录、
-是否需要人工处理，以及是否存在唯一可见的聊天输入框。
-
-探针不会输入或发送消息，不会处理验证码，也不会读取或导出 API Key、Cookie
-或登录凭据。
+freeAPI 是一个本地、单用户的 AI 网页自动化网关实验项目。
 
 ## 当前状态
 
-已实现的状态：
+当前代码只完成第一步：
 
-| 状态 | 含义 | 退出码 |
-| --- | --- | --- |
-| `ready` | 找到唯一可见聊天输入框 | `0` |
-| `login_required` | 需要用户手工登录 | `2` |
-| `human_action_required` | 出现验证码、权限或额度提示 | `3` |
-| `site_changed` | 页面未知或定位不安全 | `4` |
+- 启动一个可见的专用 Playwright Chromium。
+- 使用独立持久化 profile 打开阿里云百炼模型体验页面。
+- 页面打开后停住，供用户直接查看和决定下一步。
 
-设计和调研：
-
-- [项目开发计划](DEVELOPMENT_PLAN.md)
-- [阿里云百炼阶段 0 调研](docs/bailian-phase0-research.md)
+当前代码不会判断登录状态、查找输入框、输入或发送消息，也不会读取回复。
 
 ## 环境要求
 
@@ -38,27 +27,18 @@ npm install
 npm run prepare:browsers
 ```
 
-## 运行只读探针
-
-使用全新或已有的专用 profile 做一次检查：
+## 打开百炼页面
 
 ```bash
-npm run probe:bailian -- --headless
+npm run open:bailian
 ```
 
-打开可见浏览器，等待用户手工登录后重新检查：
+页面打开后进程会保持运行。关闭浏览器窗口或在终端按 `Ctrl+C` 退出。
+
+指定独立 profile：
 
 ```bash
-npm run probe:bailian -- --wait-for-ready
-```
-
-指定独立 profile 和最长等待时间：
-
-```bash
-npm run probe:bailian -- \
-  --profile ~/.freeapi/profiles/bailian \
-  --wait-for-ready \
-  --max-wait-ms 300000
+npm run open:bailian -- --profile ~/.freeapi/profiles/bailian
 ```
 
 默认 profile 位于 `~/.freeapi/profiles/bailian`。不得将该目录提交、上传或共享。
@@ -67,15 +47,18 @@ npm run probe:bailian -- \
 
 ```bash
 npm run typecheck
-npm test
 npm run build
 ```
 
 ## 安全与合规边界
 
 - 只在用户本机运行，默认不提供远程服务。
-- 登录和验证必须由用户手工完成。
-- 不绕过权限、验证码、额度、限流或异常访问提示。
-- 当前探针只读取页面状态，不发送消息。
+- 当前只导航到页面，不执行页面交互。
+- 登录和验证后续也必须由用户手工完成。
 - 应遵守目标网站服务协议、页面规则和对应模型条款。
 - 如果目标只是稳定调用模型，应优先使用阿里云百炼官方 API。
+
+设计和调研：
+
+- [项目开发计划](DEVELOPMENT_PLAN.md)
+- [阿里云百炼阶段 0 调研](docs/bailian-phase0-research.md)
