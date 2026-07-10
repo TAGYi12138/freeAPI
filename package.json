@@ -1,0 +1,25 @@
+{
+  "name": "freeapi",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local, user-controlled browser automation gateway experiments.",
+  "type": "module",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test dist/bailian/classify.test.js",
+    "check": "npm run typecheck && npm test",
+    "probe:bailian": "npm run build --silent && node dist/cli.js bailian",
+    "prepare:browsers": "playwright install chromium"
+  },
+  "dependencies": {
+    "playwright": "1.61.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.2",
+    "typescript": "6.0.3"
+  }
+}
