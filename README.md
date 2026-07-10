@@ -74,6 +74,11 @@ curl http://127.0.0.1:8765/v1/chat/completions \
   -d '{"model":"bailian","messages":[{"role":"user","content":"你好"}]}'
 ```
 
+支持 `response_format`（结构化输出）：`{"type":"json_object"}` 或
+`{"type":"json_schema","json_schema":{"schema":{...}}}`。实现方式是提示注入 +
+回复抽取校验（剥离代码围栏/多余文字）+ 失败自动重试一次，没有官方 API 的
+约束解码，极端情况下仍可能返回非 JSON 原文；流式模式只注入指令、不做校验重试。
+
 ### HTTP 接口
 
 | 方法 | 路径 | 用途 |
