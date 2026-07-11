@@ -192,7 +192,10 @@ class Worker:
 
         self._set_state(job, JobState.TYPING)
         await self.adapter.send_message(
-            page, job.text, model_param=job.options.get("model_param")
+            page,
+            job.text,
+            model_param=job.options.get("model_param"),
+            images=job.options.get("images"),
         )
         self._set_state(job, JobState.SUBMITTED)
         self._set_state(job, JobState.WAITING_FOR_RESPONSE)

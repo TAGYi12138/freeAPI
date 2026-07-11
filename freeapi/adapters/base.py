@@ -52,7 +52,11 @@ class ProviderAdapter(ABC):
 
     @abstractmethod
     async def send_message(
-        self, page: Page, text: str, model_param: dict[str, Any] | None = None
+        self,
+        page: Page,
+        text: str,
+        model_param: dict[str, Any] | None = None,
+        images: list[str] | None = None,
     ) -> None:
         """Focus the input, type the message and submit it."""
 

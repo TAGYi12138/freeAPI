@@ -4,6 +4,7 @@ from freeapi.openai_compat import (
     build_prompt,
     chunk,
     completion,
+    extract_images,
     extract_json,
     format_instruction,
     parse_tool_calls,
@@ -32,6 +33,31 @@ def test_build_model_param_omits_unset() -> None:
         "enable_thinking": False,
         "enable_search": True,
     }
+
+
+def test_extract_images_from_last_user_message() -> None:
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "这是什么？"},
+                {"type": "image_url", "image_url": {"url": "https://x/a.png"}},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},
+            ],
+        },
+    ]
+    assert extract_images(messages) == [
+        "https://x/a.png",
+        "data:image/png;base64,AA==",
+    ]
+    assert extract_images([{"role": "user", "content": "纯文本"}]) == []
+    # only the last user message counts
+    assert (
+        extract_images(
+            messages + [{"role": "user", "content": "后续纯文本"}]
+        )
+        == []
+    )
 
 
 def test_single_user_message_passthrough() -> None:
