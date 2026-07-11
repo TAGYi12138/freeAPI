@@ -9,7 +9,7 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 
 APP_DIR = Path(os.environ.get("FREEAPI_HOME", Path.home() / ".freeapi"))
-DEFAULT_PROFILE_DIR = APP_DIR / "profiles" / "bailian"
+DEFAULT_PROFILE_DIR = APP_DIR / "profiles" / "deepseek"
 
 
 def profile_dir_for(adapter: str) -> Path:
@@ -27,7 +27,7 @@ MAX_QUEUE_SIZE = 16
 class Settings:
     host: str = DEFAULT_HOST
     port: int = DEFAULT_PORT
-    adapter: str = "bailian"
+    adapter: str = "deepseek"
     profile_dir: Path = field(default_factory=lambda: DEFAULT_PROFILE_DIR)
     db_path: Path = field(default_factory=lambda: DB_FILE)
     headless: bool = False

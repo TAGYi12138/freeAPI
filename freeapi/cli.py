@@ -26,8 +26,8 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--port", type=int, default=DEFAULT_PORT)
     serve.add_argument(
         "--adapter",
-        default="bailian",
-        help="provider adapter to serve (bailian / deepseek)",
+        default="deepseek",
+        help="provider adapter to serve (deepseek / bailian)",
     )
     serve.add_argument(
         "--profile",
@@ -48,8 +48,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     open_cmd.add_argument(
         "--adapter",
-        default="bailian",
-        help="provider adapter whose page to open (bailian / deepseek)",
+        default="deepseek",
+        help="provider adapter whose page to open (deepseek / bailian)",
     )
     open_cmd.add_argument(
         "--profile",
@@ -135,7 +135,7 @@ def _serve(
     port: int,
     profile: Path | None,
     headless: bool = False,
-    adapter: str = "bailian",
+    adapter: str = "deepseek",
 ) -> int:
     import uvicorn
 
@@ -157,7 +157,7 @@ def _serve(
     return 0
 
 
-async def _open(profile: Path | None, adapter: str = "bailian") -> int:
+async def _open(profile: Path | None, adapter: str = "deepseek") -> int:
     from .adapters import ADAPTERS
     from .browser import BrowserController
 
