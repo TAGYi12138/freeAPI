@@ -22,3 +22,6 @@ freeapi = "freeapi.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["freeapi*"]
+
+[tool.setuptools.package-data]
+freeapi = ["web/*.html"]

@@ -40,10 +40,23 @@ def test_requires_token(client):
     assert client.post("/v1/sessions", json={}, headers=bad).status_code == 401
 
 
-def test_rejects_browser_origins(client):
+def test_rejects_cross_origin(client):
     headers = {**AUTH, "Origin": "https://example.com"}
     response = client.post("/v1/sessions", json={}, headers=headers)
     assert response.status_code == 403
+
+
+def test_allows_same_origin(client):
+    headers = {**AUTH, "Origin": "http://testserver", "Host": "testserver"}
+    response = client.post("/v1/sessions", json={"adapter": "bailian"}, headers=headers)
+    assert response.status_code == 200
+
+
+def test_web_ui_served_with_token(client):
+    response = client.get("/")
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    assert "test-token" in response.text
 
 
 def test_session_create_and_get(client):
