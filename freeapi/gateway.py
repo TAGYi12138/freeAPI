@@ -6,10 +6,12 @@ import secrets
 import time
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, AsyncIterator
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import __version__
@@ -75,6 +77,24 @@ class UTF8JSONResponse(JSONResponse):
     media_type = "application/json; charset=utf-8"
 
 
+_WEB_UI_HTML = (Path(__file__).parent / "web" / "index.html").read_text(
+    encoding="utf-8"
+)
+
+
+def _is_same_origin(origin: str, request: Request) -> bool:
+    """Allow the bundled web UI (served from this gateway) to call the API
+    from the browser, while still rejecting requests coming from any other
+    site's origin. The UI's fetches carry an Origin whose host:port matches
+    the gateway's own Host header; nothing else does."""
+    try:
+        origin_host = urlsplit(origin).netloc.lower()
+    except ValueError:
+        return False
+    host = (request.headers.get("host") or "").lower()
+    return bool(origin_host) and origin_host == host
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     token = load_or_create_token()
@@ -111,12 +131,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     async def require_token(request: Request) -> None:
         origin = request.headers.get("origin")
-        if origin is not None:
-            raise HTTPException(status_code=403, detail="browser origins not allowed")
+        if origin is not None and not _is_same_origin(origin, request):
+            raise HTTPException(status_code=403, detail="cross-origin not allowed")
         header = request.headers.get("authorization", "")
         expected = f"Bearer {token}"
         if not secrets.compare_digest(header, expected):
             raise HTTPException(status_code=401, detail="invalid or missing token")
+
+    @app.get("/", response_class=HTMLResponse)
+    async def web_ui() -> HTMLResponse:
+        # Local single-user UI: serve the page with the access token inlined so
+        # its same-origin fetches authenticate. The token stays same-origin
+        # (cross-site reads of this HTML are blocked by the browser), and the
+        # page is only reachable by whoever can already read the local token.
+        html = _WEB_UI_HTML.replace(
+            "window.__FREEAPI_TOKEN__ || \"\"",
+            json.dumps(token) + " || \"\"",
+        )
+        return HTMLResponse(html)
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
