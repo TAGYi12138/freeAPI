@@ -71,7 +71,11 @@ def test_parse_ignores_events_and_garbage() -> None:
 
 
 FLASH = {
-    "model_param": {"thinking_enabled": False, "search_enabled": False},
+    "model_param": {
+        "model_type": "default",
+        "thinking_enabled": False,
+        "search_enabled": False,
+    },
     "mode": "快速模式",
 }
 
@@ -83,7 +87,7 @@ def test_build_options_flash_disables_search() -> None:
 def test_build_options_pro_mode() -> None:
     options = DeepSeekAdapter.build_options("deepseek-v4-pro", {})
     assert options == {
-        "model_param": {"thinking_enabled": False},
+        "model_param": {"model_type": "expert", "thinking_enabled": False},
         "mode": "专家模式",
     }
 
@@ -95,7 +99,11 @@ def test_build_options_legacy_chat_alias() -> None:
 def test_build_options_reasoner_enables_thinking() -> None:
     options = DeepSeekAdapter.build_options("deepseek-reasoner", {})
     assert options == {
-        "model_param": {"thinking_enabled": True, "search_enabled": False},
+        "model_param": {
+            "model_type": "default",
+            "thinking_enabled": True,
+            "search_enabled": False,
+        },
         "mode": "快速模式",
     }
 
@@ -105,6 +113,7 @@ def test_build_options_explicit_switches_override() -> None:
         "deepseek-chat", {"enable_thinking": True, "enable_search": True}
     )
     assert options["model_param"] == {
+        "model_type": "default",
         "thinking_enabled": True,
         "search_enabled": True,
     }
