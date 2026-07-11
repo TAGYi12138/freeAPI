@@ -38,10 +38,13 @@ playwright install chromium
 1. 启动本地网关：
 
 ```bash
-freeapi serve
-freeapi serve --headless            # 无头模式（可能触发更多风控/登录弹窗）
+freeapi serve                       # 默认无头模式（不弹出浏览器窗口）
+freeapi serve --no-headless         # 显示浏览器窗口（首次登录或排查问题时用）
 freeapi serve --adapter deepseek    # 改用 DeepSeek 网页版（需先登录，见下）
 ```
+
+> 默认无头运行。首次使用请先用 `freeapi open --adapter <adapter>`（带窗口）
+> 完成登录，登录态保存在配置目录后，`serve` 就能无头复用。
 
 每个适配器使用独立的浏览器配置目录（`~/.freeapi/profiles/<adapter>`），
 同一时刻一个网关只服务一个适配器；需要同时用多个提供方时，

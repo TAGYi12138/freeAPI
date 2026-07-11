@@ -37,8 +37,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     serve.add_argument(
         "--headless",
-        action="store_true",
-        help="run the browser headless (may trigger extra anti-bot checks)",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="run the browser headless (default; use --no-headless to show "
+        "the window, e.g. to complete a login prompt)",
     )
 
     open_cmd = sub.add_parser(
