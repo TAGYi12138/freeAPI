@@ -333,13 +333,21 @@ class DeepSeekAdapter(ProviderAdapter):
         )
 
     async def _select_mode(self, page: Page, mode: str) -> None:
-        """Click the mode tab (快速模式 / 专家模式) shown on a new conversation.
-        Silently a no-op mid-conversation, where the tabs are gone."""
+        """Select the mode radio (快速模式 / 专家模式) shown on a new
+        conversation: div[role="radio"] with an aria-checked state. Silently
+        a no-op mid-conversation, where the switcher is gone."""
         try:
-            button = page.get_by_text(mode, exact=True).first
-            if await button.count() > 0 and await button.is_visible():
-                await button.click()
-                await asyncio.sleep(0.3)
+            radio = page.locator(f'div[role="radio"]:has-text("{mode}")').first
+            if await radio.count() == 0:
+                radio = page.get_by_text(mode, exact=True).first
+                if await radio.count() == 0:
+                    return
+            if not await radio.is_visible():
+                return
+            if (await radio.get_attribute("aria-checked")) == "true":
+                return
+            await radio.click()
+            await asyncio.sleep(0.3)
         except Exception:  # noqa: BLE001
             pass
 
