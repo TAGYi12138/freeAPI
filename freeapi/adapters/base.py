@@ -37,6 +37,16 @@ class AdapterOutcome:
 class ProviderAdapter(ABC):
     adapter_id: str = ""
     target_url: str = ""
+    # URL substring identifying the provider's site (used to pick the right
+    # working tab) and the OpenAI-visible model names this adapter serves.
+    url_fragment: str = ""
+    known_models: list[str] = []
+
+    @classmethod
+    def build_options(cls, model: str, params: dict[str, Any]) -> dict[str, Any]:
+        """Map an OpenAI ``model`` name plus sampling/feature parameters to
+        this adapter's job options. Raises ValueError for an invalid model."""
+        return {}
 
     def target_url_for(self, options: dict[str, Any] | None) -> str:
         """URL to open for a job; adapters may vary it per job options."""

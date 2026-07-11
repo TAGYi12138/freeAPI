@@ -10,6 +10,12 @@ DEFAULT_PORT = 8765
 
 APP_DIR = Path(os.environ.get("FREEAPI_HOME", Path.home() / ".freeapi"))
 DEFAULT_PROFILE_DIR = APP_DIR / "profiles" / "bailian"
+
+
+def profile_dir_for(adapter: str) -> Path:
+    return APP_DIR / "profiles" / adapter
+
+
 TOKEN_FILE = APP_DIR / "token"
 DB_FILE = APP_DIR / "freeapi.db"
 
@@ -21,6 +27,7 @@ MAX_QUEUE_SIZE = 16
 class Settings:
     host: str = DEFAULT_HOST
     port: int = DEFAULT_PORT
+    adapter: str = "bailian"
     profile_dir: Path = field(default_factory=lambda: DEFAULT_PROFILE_DIR)
     db_path: Path = field(default_factory=lambda: DB_FILE)
     headless: bool = False
