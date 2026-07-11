@@ -75,6 +75,17 @@ class BrowserController:
         self._page = chosen
         return chosen
 
+    @property
+    def current_page(self) -> Page | None:
+        """The stable working page, if one has been chosen and is still open."""
+        if self._page is not None and not self._page.is_closed():
+            return self._page
+        return None
+
+    def adopt(self, page: Page) -> None:
+        """Make ``page`` the stable working page returned by :meth:`page`."""
+        self._page = page
+
     async def new_page(self) -> Page:
         """Open a fresh tab, without touching the stable working page."""
         if self._context is None:

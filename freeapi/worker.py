@@ -164,10 +164,23 @@ class Worker:
             page = await self.browser.new_page()
         else:
             page = await self.browser.page()
+        keep_open = False
         try:
             await self._converse(job, page)
+        except AdapterError as error:
+            # Leave the tab showing the provider's login wall so the user can
+            # sign in there, unless a working tab already sits on the site.
+            if (
+                job.fresh_tab
+                and error.state == JobState.LOGIN_REQUIRED
+                and not page.is_closed()
+                and self.browser.current_page is None
+            ):
+                self.browser.adopt(page)
+                keep_open = True
+            raise
         finally:
-            if job.fresh_tab and not page.is_closed():
+            if job.fresh_tab and not keep_open and not page.is_closed():
                 try:
                     await page.close()
                 except Exception:  # noqa: BLE001

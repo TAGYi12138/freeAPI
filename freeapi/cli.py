@@ -42,9 +42,19 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     open_cmd = sub.add_parser(
-        "open", help="open the Bailian page in the dedicated browser for manual login"
+        "open", help="open the provider page in the dedicated browser for manual login"
     )
-    open_cmd.add_argument("--profile", type=Path, default=DEFAULT_PROFILE_DIR)
+    open_cmd.add_argument(
+        "--adapter",
+        default="bailian",
+        help="provider adapter whose page to open (bailian / deepseek)",
+    )
+    open_cmd.add_argument(
+        "--profile",
+        type=Path,
+        default=None,
+        help="browser profile dir (default: ~/.freeapi/profiles/<adapter>)",
+    )
 
     send = sub.add_parser("send", help="send one message through a running gateway")
     send.add_argument("text")
@@ -104,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
             args.port, args.profile, headless=args.headless, adapter=args.adapter
         )
     if args.command == "open":
-        return asyncio.run(_open(args.profile))
+        return asyncio.run(_open(args.profile, args.adapter))
     if args.command == "send":
         return _send(args.text, args.port, show_think=args.think)
     if args.command == "chat":
@@ -145,14 +155,21 @@ def _serve(
     return 0
 
 
-async def _open(profile: Path) -> int:
-    from .adapters.bailian import EXPERIENCE_URL
+async def _open(profile: Path | None, adapter: str = "bailian") -> int:
+    from .adapters import ADAPTERS
     from .browser import BrowserController
 
-    controller = BrowserController(profile)
+    if adapter not in ADAPTERS:
+        print(f"未知适配器：{adapter}（可用：{', '.join(sorted(ADAPTERS))}）")
+        return 1
+    adapter_cls = ADAPTERS[adapter]
+    controller = BrowserController(
+        profile or profile_dir_for(adapter),
+        target_url_fragment=adapter_cls.url_fragment,
+    )
     await controller.start()
     page = await controller.page()
-    await page.goto(EXPERIENCE_URL, wait_until="domcontentloaded")
+    await page.goto(adapter_cls.target_url, wait_until="domcontentloaded")
     print(f"已打开：{page.url}")
     print("请在浏览器中手工登录；关闭浏览器窗口或按 Ctrl+C 退出。")
     try:
