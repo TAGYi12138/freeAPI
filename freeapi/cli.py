@@ -72,6 +72,18 @@ def main(argv: list[str] | None = None) -> int:
         default=90,
         help="how long to keep capturing after the page is ready",
     )
+    sniff.add_argument(
+        "--url",
+        default=None,
+        help="page to open (default: Bailian experience center)",
+    )
+    sniff.add_argument(
+        "--host",
+        action="append",
+        default=None,
+        help="hostname substring to capture; repeatable "
+        "(default: Bailian hosts, or the --url host)",
+    )
 
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(name)s %(message)s")
@@ -88,7 +100,9 @@ def main(argv: list[str] | None = None) -> int:
         print(load_or_create_token())
         return 0
     if args.command == "sniff":
-        return asyncio.run(_sniff(args.profile, args.out, args.seconds))
+        return asyncio.run(
+            _sniff(args.profile, args.out, args.seconds, args.url, args.host)
+        )
     return 1
 
 
@@ -240,10 +254,10 @@ _SNIFF_URL_DENY = ("/track", "log.aliyuncs.com", "arms-retcode", "aplus", "/aes.
 _SNIFF_HEADER_REDACT = {"cookie", "authorization", "set-cookie", "x-csrf-token"}
 
 
-def _sniff_wanted(url: str) -> bool:
+def _sniff_wanted(url: str, hosts: tuple[str, ...] = _SNIFF_HOST_ALLOW) -> bool:
     if any(bad in url for bad in _SNIFF_URL_DENY):
         return False
-    return any(host in url for host in _SNIFF_HOST_ALLOW)
+    return any(host in url for host in hosts)
 
 
 def _sniff_headers(headers: dict) -> dict:
@@ -422,13 +436,31 @@ _SNIFF_INIT_JS = r"""
 """
 
 
-async def _sniff(profile: Path, out: Path, seconds: int) -> int:
+async def _sniff(
+    profile: Path,
+    out: Path,
+    seconds: int,
+    url: str | None = None,
+    hosts: list[str] | None = None,
+) -> int:
+    from urllib.parse import urlparse
+
     from .adapters.bailian import EXPERIENCE_URL, BailianAdapter
     from .browser import BrowserController
 
-    controller = BrowserController(
-        profile, target_url_fragment="bailian.console.aliyun.com"
-    )
+    target_url = url or EXPERIENCE_URL
+    page_host = urlparse(target_url).hostname or ""
+    if hosts:
+        allow: tuple[str, ...] = tuple(hosts)
+    elif url:
+        # Default for a custom page: capture same-site traffic. Strip a
+        # leading "www."/"chat." style label so api.* subdomains match too.
+        parts = page_host.split(".")
+        allow = (".".join(parts[-2:]) if len(parts) >= 2 else page_host,)
+    else:
+        allow = _SNIFF_HOST_ALLOW
+
+    controller = BrowserController(profile, target_url_fragment=page_host)
     await controller.start()
     page = await controller.page()
 
@@ -437,7 +469,7 @@ async def _sniff(profile: Path, out: Path, seconds: int) -> int:
     def on_request(request) -> None:  # type: ignore[no-untyped-def]
         if request.resource_type not in ("xhr", "fetch", "eventsource"):
             return
-        if not _sniff_wanted(request.url):
+        if not _sniff_wanted(request.url, allow):
             return
         entry: dict = {
             "kind": "request",
@@ -453,7 +485,7 @@ async def _sniff(profile: Path, out: Path, seconds: int) -> int:
         records.append(entry)
 
     async def on_response(response) -> None:  # type: ignore[no-untyped-def]
-        if not _sniff_wanted(response.url):
+        if not _sniff_wanted(response.url, allow):
             return
         entry: dict = {
             "kind": "response",
@@ -472,12 +504,15 @@ async def _sniff(profile: Path, out: Path, seconds: int) -> int:
     page.on("response", lambda r: asyncio.create_task(on_response(r)))
 
     await page.add_init_script(_SNIFF_INIT_JS)
-    await page.goto(EXPERIENCE_URL, wait_until="domcontentloaded")
-    adapter = BailianAdapter()
-    try:
-        await adapter.wait_for_input(page, timeout_s=40)
-    except Exception:
-        print("输入框未出现，可能需要先登录；仍会继续抓包。", file=sys.stderr)
+    await page.goto(target_url, wait_until="domcontentloaded")
+    if url is None:
+        adapter = BailianAdapter()
+        try:
+            await adapter.wait_for_input(page, timeout_s=40)
+        except Exception:
+            print(
+                "输入框未出现，可能需要先登录；仍会继续抓包。", file=sys.stderr
+            )
 
     print("=" * 60, file=sys.stderr)
     print("请在弹出的浏览器里手工输入一句话并发送（例如“你好”）。", file=sys.stderr)
