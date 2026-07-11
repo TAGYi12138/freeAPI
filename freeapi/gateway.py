@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import __version__
@@ -67,6 +67,14 @@ class ChatCompletionRequest(BaseModel):
     enable_search: bool | None = None
 
 
+class UTF8JSONResponse(JSONResponse):
+    """JSON with an explicit charset so clients that default to a non-UTF-8
+    encoding when none is declared (e.g. Windows PowerShell 5.1's
+    Invoke-RestMethod) decode Chinese text correctly."""
+
+    media_type = "application/json; charset=utf-8"
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     token = load_or_create_token()
@@ -90,7 +98,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await browser.stop()
             store.close()
 
-    app = FastAPI(title="freeAPI local gateway", version=__version__, lifespan=lifespan)
+    app = FastAPI(
+        title="freeAPI local gateway",
+        version=__version__,
+        lifespan=lifespan,
+        default_response_class=UTF8JSONResponse,
+    )
     app.state.settings = settings
     app.state.worker = worker
     app.state.browser = browser
