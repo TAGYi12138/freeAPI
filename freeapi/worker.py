@@ -29,6 +29,7 @@ class Job:
     final_text: str | None = None
     final_reasoning: str | None = None
     fresh_tab: bool = False
+    options: dict[str, Any] = field(default_factory=dict)
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
     subscribers: list[asyncio.Queue] = field(default_factory=list)
     history: list[dict[str, Any]] = field(default_factory=list)
@@ -71,6 +72,7 @@ class Worker:
         text: str,
         idempotency_key: str | None,
         fresh_tab: bool = False,
+        options: dict[str, Any] | None = None,
     ) -> Job:
         if idempotency_key:
             existing = self.store.find_job_by_idempotency(session_id, idempotency_key)
@@ -79,7 +81,11 @@ class Worker:
                 if job is not None:
                     return job
         job = Job(
-            id=uuid.uuid4().hex, session_id=session_id, text=text, fresh_tab=fresh_tab
+            id=uuid.uuid4().hex,
+            session_id=session_id,
+            text=text,
+            fresh_tab=fresh_tab,
+            options=options or {},
         )
         self.store.create_job(job.id, session_id, idempotency_key)
         self.jobs[job.id] = job
@@ -170,7 +176,10 @@ class Worker:
     async def _converse(self, job: Job, page: Any) -> None:
         settings = self.settings
         if not await self.adapter.detect_page(page):
-            await page.goto(self.adapter.target_url, wait_until="domcontentloaded")
+            await page.goto(
+                self.adapter.target_url_for(job.options),
+                wait_until="domcontentloaded",
+            )
 
         self._set_state(job, JobState.CHECKING_PAGE)
         readiness = await self._wait_ready(page, job, settings.page_ready_timeout_s)
@@ -182,7 +191,9 @@ class Worker:
             raise AdapterError(JobState.CANCELLED, "cancelled before typing")
 
         self._set_state(job, JobState.TYPING)
-        await self.adapter.send_message(page, job.text)
+        await self.adapter.send_message(
+            page, job.text, model_param=job.options.get("model_param")
+        )
         self._set_state(job, JobState.SUBMITTED)
         self._set_state(job, JobState.WAITING_FOR_RESPONSE)
 

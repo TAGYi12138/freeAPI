@@ -78,7 +78,9 @@ def test_models_endpoint(client):
     assert client.get("/v1/models").status_code == 401
     response = client.get("/v1/models", headers=AUTH)
     assert response.status_code == 200
-    assert response.json()["data"][0]["id"] == "bailian"
+    ids = [m["id"] for m in response.json()["data"]]
+    assert ids[0] == "bailian"
+    assert "qwen3.7-max" in ids
 
 
 def test_chat_completions_validation(client):
@@ -100,6 +102,23 @@ def test_chat_completions_validation(client):
         "/v1/chat/completions", json={"messages": []}, headers=AUTH
     )
     assert no_messages.status_code == 422
+
+    bad_model = client.post(
+        "/v1/chat/completions",
+        json={"model": "bad model!", "messages": [{"role": "user", "content": "hi"}]},
+        headers=AUTH,
+    )
+    assert bad_model.status_code == 400
+
+    bad_temperature = client.post(
+        "/v1/chat/completions",
+        json={
+            "temperature": 3,
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+        headers=AUTH,
+    )
+    assert bad_temperature.status_code == 422
 
 
 def test_token_env_override(monkeypatch):

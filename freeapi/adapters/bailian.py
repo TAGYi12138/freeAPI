@@ -17,10 +17,19 @@ from .base import (
     ProviderAdapter,
 )
 
-EXPERIENCE_URL = (
+DEFAULT_MODEL_ID = "qwen3.7-max"
+
+EXPERIENCE_URL_TEMPLATE = (
     "https://bailian.console.aliyun.com/cn-beijing?tab=model"
-    "#/efm/model_experience_center/text?modelId=qwen3.7-max"
+    "#/efm/model_experience_center/text?modelId={model_id}"
 )
+
+EXPERIENCE_URL = EXPERIENCE_URL_TEMPLATE.format(model_id=DEFAULT_MODEL_ID)
+
+
+def experience_url(model_id: str) -> str:
+    return EXPERIENCE_URL_TEMPLATE.format(model_id=model_id or DEFAULT_MODEL_ID)
+
 
 INPUT_PLACEHOLDER_FRAGMENT = "在这里输入内容"
 INPUT_SELECTOR = f'textarea[placeholder*="{INPUT_PLACEHOLDER_FRAGMENT}"]'
@@ -108,6 +117,59 @@ SSE_HOOK_JS = r"""
       this.addEventListener('load', finish);
       this.addEventListener('error', finish);
       this.addEventListener('abort', finish);
+    }
+    return sendOrig.apply(this, arguments);
+  };
+}
+"""
+
+# The final predict request is a plain JSON POST to the stream gateway whose
+# body embeds the model call as a doubly-nested JSON envelope
+# (data[0].value -> Data.predictRequest). Model parameters live in
+# predictRequest.predictConfig.modelParam, so merging user-supplied values
+# there (temperature, top_p, stop, enable_thinking, thinking_budget,
+# enable_search, ...) before the XHR leaves the page makes them take effect
+# natively. The hook only rewrites this one request shape and only while
+# window.__freeapiParams is set.
+PARAM_HOOK_JS = r"""
+() => {
+  if (window.__freeapiParamHook) return;
+  window.__freeapiParamHook = true;
+  const XHR = window.XMLHttpRequest;
+  if (!XHR) return;
+  const openOrig = XHR.prototype.open;
+  const sendOrig = XHR.prototype.send;
+  XHR.prototype.open = function (method, url) {
+    this.__freeapiParamUrl = url;
+    return openOrig.apply(this, arguments);
+  };
+  XHR.prototype.send = function (body) {
+    const url = this.__freeapiParamUrl || '';
+    const params = window.__freeapiParams;
+    if (
+      params &&
+      typeof body === 'string' &&
+      (url.indexOf('/sse/console4Json/') !== -1 ||
+        url.indexOf('bailian-stream-api') !== -1)
+    ) {
+      try {
+        const outer = JSON.parse(body);
+        let changed = false;
+        for (const item of outer.data || []) {
+          if (!item || item.type !== 'JSON_TEXT' || typeof item.value !== 'string') {
+            continue;
+          }
+          const inner = JSON.parse(item.value);
+          const req = inner && inner.Data && inner.Data.predictRequest;
+          if (!req) continue;
+          const config = req.predictConfig || (req.predictConfig = {});
+          const modelParam = config.modelParam || (config.modelParam = {});
+          Object.assign(modelParam, params);
+          item.value = JSON.stringify(inner);
+          changed = true;
+        }
+        if (changed) return sendOrig.call(this, JSON.stringify(outer));
+      } catch (e) {}
     }
     return sendOrig.apply(this, arguments);
   };
@@ -233,11 +295,18 @@ class BailianAdapter(ProviderAdapter):
             await asyncio.sleep(0.3)
         raise AdapterError(JobState.SITE_CHANGED, "chat input did not appear")
 
-    async def send_message(self, page: Page, text: str) -> None:
+    def target_url_for(self, options: dict[str, Any] | None) -> str:
+        model_id = (options or {}).get("model_id")
+        return experience_url(model_id) if model_id else self.target_url
+
+    async def send_message(
+        self, page: Page, text: str, model_param: dict[str, Any] | None = None
+    ) -> None:
         textarea = await self.wait_for_input(page, timeout_s=30.0)
         baseline = await self._latest_assistant(page)
         self._baseline_id = baseline["id"] if baseline else ""
         self._sse_baseline = await self._install_sse_hook(page)
+        await self._set_model_param(page, model_param)
 
         await textarea.click()
         await textarea.fill(text)
@@ -380,6 +449,17 @@ class BailianAdapter(ProviderAdapter):
         )
         dom_text = dom["text"] if dom and dom.get("id") != self._baseline_id else ""
         return reason, (dom_text or sse_answer)
+
+    async def _set_model_param(
+        self, page: Page, model_param: dict[str, Any] | None
+    ) -> None:
+        try:
+            await page.evaluate(PARAM_HOOK_JS)
+            await page.evaluate(
+                "(p) => { window.__freeapiParams = p; }", model_param or None
+            )
+        except Exception:
+            pass
 
     async def _install_sse_hook(self, page: Page) -> int:
         try:

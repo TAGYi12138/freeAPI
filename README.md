@@ -85,6 +85,27 @@ curl http://127.0.0.1:8765/v1/chat/completions \
 提示注入 + 回复解析实现，无并行调用保证。流式模式下思考照常流式返回，
 但答案通道会先缓冲、回复结束时才判定是工具调用还是普通回答再一次性下发。
 
+支持模型选择：`model` 字段映射到体验中心 URL 的 `modelId`。`"bailian"`
+是默认模型（`qwen3.7-max`）的别名；也可以直接填任意页面支持的 modelId
+（如 `"qwen3.7-Plus"`）。`GET /v1/models` 返回已知模型列表，但不在列表中的
+modelId 同样可用。
+
+支持采样/功能参数并原生生效（注入到页面推理请求的 `modelParam`）：
+标准字段 `temperature`（0–2）、`top_p`、`stop`、`max_tokens`；
+百炼专属开关 `enable_thinking`（深度思考）、`thinking_budget`（思考预算，
+1–32768）、`enable_search`（联网搜索）——OpenAI SDK 里通过 `extra_body` 传入：
+
+```python
+client.chat.completions.create(
+    model="qwen3.7-max",
+    messages=[{"role": "user", "content": "你好"}],
+    temperature=0.2,
+    extra_body={"enable_thinking": False, "enable_search": True},
+)
+```
+
+未提供的参数保持页面默认值。`system` 消息通过提示拼接生效。
+
 ### HTTP 接口
 
 | 方法 | 路径 | 用途 |

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import secrets
 import time
 import uuid
@@ -17,8 +18,10 @@ from .adapters import ADAPTERS
 from .browser import BrowserController
 from .config import MAX_MESSAGE_CHARS, Settings, load_or_create_token
 from .openai_compat import (
+    KNOWN_MODELS,
     MODEL_ID,
     RETRY_INSTRUCTION,
+    build_model_param,
     build_prompt,
     chunk,
     completion,
@@ -26,6 +29,7 @@ from .openai_compat import (
     extract_json,
     format_instruction,
     parse_tool_calls,
+    resolve_model_id,
     tools_instruction,
 )
 from .state import is_terminal
@@ -49,6 +53,9 @@ class ChatMessage(BaseModel):
     tool_call_id: str | None = None
 
 
+_MODEL_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
+
 class ChatCompletionRequest(BaseModel):
     model: str = MODEL_ID
     messages: list[ChatMessage] = Field(min_length=1)
@@ -56,6 +63,14 @@ class ChatCompletionRequest(BaseModel):
     response_format: dict[str, Any] | None = None
     tools: list[dict[str, Any]] | None = None
     tool_choice: Any = None
+    temperature: float | None = Field(default=None, ge=0, le=2)
+    top_p: float | None = Field(default=None, gt=0, le=1)
+    stop: str | list[str] | None = None
+    max_tokens: int | None = Field(default=None, ge=1)
+    # Bailian-specific switches; OpenAI SDK clients pass them via extra_body.
+    enable_thinking: bool | None = None
+    thinking_budget: int | None = Field(default=None, ge=1, le=32768)
+    enable_search: bool | None = None
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -189,21 +204,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "object": "list",
             "data": [
                 {
-                    "id": MODEL_ID,
+                    "id": model,
                     "object": "model",
                     "created": int(time.time()),
                     "owned_by": "freeapi",
                 }
+                for model in KNOWN_MODELS
             ],
         }
 
-    def _submit_fresh(prompt: str) -> asyncio.Queue:
+    def _submit_fresh(prompt: str, options: dict[str, Any]) -> asyncio.Queue:
         # Stateless protocol -> every request runs in its own fresh tab,
         # i.e. a brand-new page conversation.
         session_id = uuid.uuid4().hex
         store.create_session(session_id, "bailian")
         try:
-            job = worker.submit(session_id, prompt, None, fresh_tab=True)
+            job = worker.submit(
+                session_id, prompt, None, fresh_tab=True, options=options
+            )
         except asyncio.QueueFull:
             raise HTTPException(status_code=429, detail="job queue is full")
         subscription = worker.subscribe(job.id)
@@ -257,11 +275,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 detail=f"flattened prompt exceeds {MAX_MESSAGE_CHARS} characters",
             )
 
+        model_id = resolve_model_id(body.model)
+        if not _MODEL_ID_RE.fullmatch(model_id):
+            raise HTTPException(status_code=400, detail="invalid model")
+        options: dict[str, Any] = {
+            "model_id": model_id,
+            "model_param": build_model_param(
+                temperature=body.temperature,
+                top_p=body.top_p,
+                stop=body.stop,
+                max_tokens=body.max_tokens,
+                enable_thinking=body.enable_thinking,
+                thinking_budget=body.thinking_budget,
+                enable_search=body.enable_search,
+            ),
+        }
+
         cid = completion_id()
         model = body.model
 
         if not body.stream:
-            content, reasoning = await _collect(_submit_fresh(prompt))
+            content, reasoning = await _collect(_submit_fresh(prompt, options))
             if tool_instr:
                 calls = parse_tool_calls(content)
                 if calls is not None:
@@ -272,13 +306,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 extracted = extract_json(content)
                 if extracted is None:
                     retry_prompt = f"{prompt}\n\n{RETRY_INSTRUCTION}"
-                    content, reasoning = await _collect(_submit_fresh(retry_prompt))
+                    content, reasoning = await _collect(
+                        _submit_fresh(retry_prompt, options)
+                    )
                     extracted = extract_json(content)
                 if extracted is not None:
                     content = extracted
             return completion(cid, model, content, reasoning)
 
-        queue = _submit_fresh(prompt)
+        queue = _submit_fresh(prompt, options)
 
         async def stream():
             def sse(payload: dict[str, Any]) -> str:

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 
 from playwright.async_api import Page
 
@@ -38,6 +38,10 @@ class ProviderAdapter(ABC):
     adapter_id: str = ""
     target_url: str = ""
 
+    def target_url_for(self, options: dict[str, Any] | None) -> str:
+        """URL to open for a job; adapters may vary it per job options."""
+        return self.target_url
+
     @abstractmethod
     async def detect_page(self, page: Page) -> bool:
         """Return True when the current page belongs to this provider."""
@@ -47,7 +51,9 @@ class ProviderAdapter(ABC):
         """Return one of: ready, login_required, human_action_required, site_changed."""
 
     @abstractmethod
-    async def send_message(self, page: Page, text: str) -> None:
+    async def send_message(
+        self, page: Page, text: str, model_param: dict[str, Any] | None = None
+    ) -> None:
         """Focus the input, type the message and submit it."""
 
     @abstractmethod
