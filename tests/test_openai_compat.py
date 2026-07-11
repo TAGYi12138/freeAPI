@@ -1,12 +1,37 @@
 from freeapi.openai_compat import (
+    DEFAULT_BAILIAN_MODEL_ID,
+    build_model_param,
     build_prompt,
     chunk,
     completion,
     extract_json,
     format_instruction,
     parse_tool_calls,
+    resolve_model_id,
     tools_instruction,
 )
+
+
+def test_resolve_model_id_alias_and_passthrough() -> None:
+    assert resolve_model_id("bailian") == DEFAULT_BAILIAN_MODEL_ID
+    assert resolve_model_id("") == DEFAULT_BAILIAN_MODEL_ID
+    assert resolve_model_id(" qwen3.7-Plus ") == "qwen3.7-Plus"
+
+
+def test_build_model_param_omits_unset() -> None:
+    assert build_model_param() == {}
+    param = build_model_param(
+        temperature=0.1,
+        stop=["END"],
+        enable_thinking=False,
+        enable_search=True,
+    )
+    assert param == {
+        "temperature": 0.1,
+        "stop": ["END"],
+        "enable_thinking": False,
+        "enable_search": True,
+    }
 
 
 def test_single_user_message_passthrough() -> None:

@@ -15,6 +15,46 @@ from typing import Any
 
 MODEL_ID = "bailian"
 
+# The Bailian experience center hosts several models, selected via the
+# ``modelId`` URL parameter. "bailian" stays as a backward-compatible alias
+# for the default model; any other value is passed through as a modelId, so
+# every model listed on the page is usable even if not enumerated here.
+DEFAULT_BAILIAN_MODEL_ID = "qwen3.7-max"
+MODEL_ALIASES = {MODEL_ID: DEFAULT_BAILIAN_MODEL_ID}
+KNOWN_MODELS = [MODEL_ID, "qwen3.7-max", "qwen3.7-Plus"]
+
+
+def resolve_model_id(model: str) -> str:
+    """Map an OpenAI ``model`` value to a Bailian ``modelId``."""
+    model = (model or "").strip()
+    return MODEL_ALIASES.get(model, model) or DEFAULT_BAILIAN_MODEL_ID
+
+
+def build_model_param(
+    *,
+    temperature: float | None = None,
+    top_p: float | None = None,
+    stop: Any = None,
+    max_tokens: int | None = None,
+    enable_thinking: bool | None = None,
+    thinking_budget: int | None = None,
+    enable_search: bool | None = None,
+) -> dict[str, Any]:
+    """Collect the provided sampling/feature parameters into the page's
+    ``predictConfig.modelParam`` shape, omitting anything unset so the page
+    defaults stay in effect."""
+    param: dict[str, Any] = {
+        "temperature": temperature,
+        "top_p": top_p,
+        "stop": stop,
+        "max_tokens": max_tokens,
+        "enable_thinking": enable_thinking,
+        "thinking_budget": thinking_budget,
+        "enable_search": enable_search,
+    }
+    return {key: value for key, value in param.items() if value is not None}
+
+
 _ROLE_LABELS = {"system": "系统", "user": "用户", "assistant": "助手", "tool": "工具结果"}
 
 _HISTORY_PREAMBLE = (
