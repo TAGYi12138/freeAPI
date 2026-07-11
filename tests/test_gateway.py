@@ -29,6 +29,11 @@ def test_health_is_public(client):
     assert response.json()["status"] == "ok"
 
 
+def test_json_responses_declare_utf8(client):
+    response = client.get("/health")
+    assert response.headers["content-type"] == "application/json; charset=utf-8"
+
+
 def test_requires_token(client):
     assert client.post("/v1/sessions", json={}).status_code == 401
     bad = {"Authorization": "Bearer wrong"}
