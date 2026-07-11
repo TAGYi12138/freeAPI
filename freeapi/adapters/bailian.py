@@ -49,11 +49,14 @@ FILE_INPUT_SELECTOR = 'input[type="file"]'
 
 MAX_IMAGE_BYTES = 15 * 1024 * 1024
 
-# Login popup that may appear when sending; closing it via its close anchor
-# is enough to keep chatting. The selector is scoped to the login wrapper so
-# it can never match anchors in the main page.
+# Login popup that may appear on load or when sending; closing it via its
+# close control is enough to keep chatting. Selectors are scoped to login
+# containers so they can never match close buttons in the main page.
 LOGIN_POPUP_CLOSE_SELECTORS = [
     ".aliyun-login-component-wrapper a.fl-dialog-close",
+    ".aliyun-login-component-wrapper .fl-dialog-close",
+    '[class*="aliyun-login"] [class*="dialog-close"]',
+    '[class*="login"][class*="wrapper"] [class*="close"]',
 ]
 
 STOP_SELECTORS = [
