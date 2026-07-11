@@ -36,6 +36,11 @@ MODEL_ALIASES = {
 # deepseek-v4-pro (both support deep thinking).
 MODE_LABELS = {DEFAULT_MODEL: "快速模式", PRO_MODEL: "专家模式"}
 
+# The chat/completion request body carries the selected mode as model_type
+# ("default" = 快速模式, "expert" = 专家模式), so we inject it directly rather
+# than relying only on clicking the radio tab.
+MODEL_TYPES = {DEFAULT_MODEL: "default", PRO_MODEL: "expert"}
+
 INPUT_SELECTORS = ["textarea#chat-input", "textarea"]
 
 FILE_INPUT_SELECTOR = 'input[type="file"]'
@@ -271,7 +276,10 @@ class DeepSeekAdapter(ProviderAdapter):
         thinking = params.get("enable_thinking")
         if thinking is None:
             thinking = requested == "deepseek-reasoner"
-        model_param: dict[str, Any] = {"thinking_enabled": bool(thinking)}
+        model_param: dict[str, Any] = {
+            "model_type": MODEL_TYPES[model],
+            "thinking_enabled": bool(thinking),
+        }
         search = params.get("enable_search")
         if search is None and model == DEFAULT_MODEL:
             # 快速模式 is used with smart search switched off by default.
