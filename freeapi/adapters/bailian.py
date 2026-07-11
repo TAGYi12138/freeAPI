@@ -1,8 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import mimetypes
+import tempfile
 import time
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
 from typing import Any
 
 from playwright.async_api import Page
@@ -36,6 +43,11 @@ INPUT_SELECTOR = f'textarea[placeholder*="{INPUT_PLACEHOLDER_FRAGMENT}"]'
 
 # The send button sits inside the sender actions area next to the textarea.
 SEND_BUTTON_SELECTOR = "button.efm_ant-sender-actions-btn"
+
+# Attachments (images for vision models) go through the sender's file input.
+FILE_INPUT_SELECTOR = 'input[type="file"]'
+
+MAX_IMAGE_BYTES = 15 * 1024 * 1024
 
 # Login popup that may appear when sending; closing it via its close anchor
 # is enough to keep chatting. The selector is scoped to the login wrapper so
@@ -186,6 +198,30 @@ _SSE_READ_JS = """
 """
 
 
+def materialize_image(source: str, directory: Path) -> Path:
+    """Write an OpenAI ``image_url`` source (data: or http(s) URL) to a local
+    file so it can be fed to the page's file input."""
+    if source.startswith("data:"):
+        header, _, payload = source.partition(",")
+        mime = header[5:].split(";")[0] or "image/png"
+        if ";base64" in header:
+            data = base64.b64decode(payload)
+        else:
+            data = urllib.parse.unquote_to_bytes(payload)
+    elif source.startswith(("http://", "https://")):
+        with urllib.request.urlopen(source, timeout=30) as response:
+            data = response.read(MAX_IMAGE_BYTES + 1)
+            mime = response.headers.get_content_type()
+    else:
+        raise ValueError(f"unsupported image url scheme: {source[:32]}")
+    if len(data) > MAX_IMAGE_BYTES:
+        raise ValueError("image exceeds size limit")
+    extension = mimetypes.guess_extension(mime) or ".png"
+    path = directory / f"{uuid.uuid4().hex}{extension}"
+    path.write_bytes(data)
+    return path
+
+
 def parse_sse_message(raw: str) -> tuple[str, str]:
     """Extract ``(reasoning, answer)`` from a raw Bailian SSE stream.
 
@@ -300,7 +336,11 @@ class BailianAdapter(ProviderAdapter):
         return experience_url(model_id) if model_id else self.target_url
 
     async def send_message(
-        self, page: Page, text: str, model_param: dict[str, Any] | None = None
+        self,
+        page: Page,
+        text: str,
+        model_param: dict[str, Any] | None = None,
+        images: list[str] | None = None,
     ) -> None:
         textarea = await self.wait_for_input(page, timeout_s=30.0)
         baseline = await self._latest_assistant(page)
@@ -310,6 +350,9 @@ class BailianAdapter(ProviderAdapter):
 
         await textarea.click()
         await textarea.fill(text)
+
+        if images:
+            await self._upload_images(page, images)
 
         button = page.locator(SEND_BUTTON_SELECTOR).first
         deadline = time.monotonic() + 10.0
@@ -336,6 +379,50 @@ class BailianAdapter(ProviderAdapter):
             JobState.LOGIN_REQUIRED,
             "login popup keeps blocking the send action",
         )
+
+    async def _upload_images(self, page: Page, images: list[str]) -> None:
+        directory = Path(tempfile.mkdtemp(prefix="freeapi-img-"))
+        try:
+            paths = await asyncio.to_thread(
+                lambda: [materialize_image(source, directory) for source in images]
+            )
+        except (ValueError, OSError) as error:
+            raise AdapterError(JobState.FAILED, f"image fetch failed: {error}")
+        file_input = page.locator(FILE_INPUT_SELECTOR)
+        try:
+            count = await file_input.count()
+        except Exception:
+            count = 0
+        if count == 0:
+            raise AdapterError(
+                JobState.SITE_CHANGED,
+                "no file input on page (selected model may not support images)",
+            )
+        await file_input.first.set_input_files([str(p) for p in paths])
+        await self._wait_upload_settled(page, timeout_s=60.0)
+
+    async def _wait_upload_settled(self, page: Page, timeout_s: float) -> None:
+        """Wait until the sender shows no in-progress upload indicators."""
+        await asyncio.sleep(1.0)
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            try:
+                uploading = await page.evaluate(
+                    """() => {
+  const text = document.body.innerText || '';
+  if (text.includes('上传中')) return true;
+  return !!document.querySelector(
+    '[class*="sender" i] [class*="progress" i], ' +
+      '[class*="sender" i] [class*="uploading" i]'
+  );
+}"""
+                )
+            except Exception:
+                uploading = False
+            if not uploading:
+                return
+            await asyncio.sleep(0.5)
+        raise AdapterError(JobState.TIMEOUT, "image upload did not finish in time")
 
     async def _wait_input_cleared(self, textarea: Any, timeout_s: float) -> bool:
         deadline = time.monotonic() + timeout_s

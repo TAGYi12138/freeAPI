@@ -19,6 +19,7 @@ from .browser import BrowserController
 from .config import MAX_MESSAGE_CHARS, Settings, load_or_create_token
 from .openai_compat import (
     KNOWN_MODELS,
+    MAX_IMAGES_PER_REQUEST,
     MODEL_ID,
     RETRY_INSTRUCTION,
     build_model_param,
@@ -26,6 +27,7 @@ from .openai_compat import (
     chunk,
     completion,
     completion_id,
+    extract_images,
     extract_json,
     format_instruction,
     parse_tool_calls,
@@ -255,11 +257,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/v1/chat/completions", dependencies=[Depends(require_token)])
     async def chat_completions(body: ChatCompletionRequest) -> Any:
-        base_prompt = build_prompt(
-            [m.model_dump(exclude_none=True) for m in body.messages]
-        )
+        messages = [m.model_dump(exclude_none=True) for m in body.messages]
+        base_prompt = build_prompt(messages)
+        images = extract_images(messages)
         if not base_prompt:
-            raise HTTPException(status_code=400, detail="messages contain no text")
+            if not images:
+                raise HTTPException(
+                    status_code=400, detail="messages contain no text"
+                )
+            base_prompt = "请根据图片回答。"
         tool_instr = (
             tools_instruction(body.tools) if body.tool_choice != "none" else ""
         )
@@ -278,6 +284,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         model_id = resolve_model_id(body.model)
         if not _MODEL_ID_RE.fullmatch(model_id):
             raise HTTPException(status_code=400, detail="invalid model")
+        if len(images) > MAX_IMAGES_PER_REQUEST:
+            raise HTTPException(status_code=400, detail="too many images")
+        for url in images:
+            if not url.startswith(("http://", "https://", "data:")):
+                raise HTTPException(
+                    status_code=400, detail="image_url must be http(s) or data URL"
+                )
         options: dict[str, Any] = {
             "model_id": model_id,
             "model_param": build_model_param(
@@ -290,6 +303,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 enable_search=body.enable_search,
             ),
         }
+        if images:
+            options["images"] = images
 
         cid = completion_id()
         model = body.model

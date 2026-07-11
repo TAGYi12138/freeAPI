@@ -56,3 +56,23 @@ def test_parse_sse_message_returns_reasoning_and_answer() -> None:
         ]
     )
     assert parse_sse_message(raw) == ("先想一想，再回答", "你好！")
+
+
+def test_materialize_image_data_url(tmp_path) -> None:
+    import base64
+
+    from freeapi.adapters.bailian import materialize_image
+
+    payload = base64.b64encode(b"\x89PNG fake").decode()
+    path = materialize_image(f"data:image/png;base64,{payload}", tmp_path)
+    assert path.suffix == ".png"
+    assert path.read_bytes() == b"\x89PNG fake"
+
+
+def test_materialize_image_rejects_unknown_scheme(tmp_path) -> None:
+    import pytest
+
+    from freeapi.adapters.bailian import materialize_image
+
+    with pytest.raises(ValueError):
+        materialize_image("file:///etc/passwd", tmp_path)

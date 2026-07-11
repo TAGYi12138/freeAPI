@@ -106,6 +106,21 @@ client.chat.completions.create(
 
 未提供的参数保持页面默认值。`system` 消息通过提示拼接生效。
 
+支持视觉输入（需选择支持视觉的模型，如 `qwen3.7-Plus`）：按 OpenAI 惯例
+在最后一条用户消息的 `content` 里带 `image_url` 内容块，支持 http(s) URL
+和 `data:` base64 两种形式（单图 ≤15MB，每次最多 10 张）。图片会被下载/解码
+后通过页面附件上传，随消息一起发送：
+
+```python
+client.chat.completions.create(
+    model="qwen3.7-Plus",
+    messages=[{"role": "user", "content": [
+        {"type": "text", "text": "这张图里有什么？"},
+        {"type": "image_url", "image_url": {"url": "https://example.com/cat.png"}},
+    ]}],
+)
+```
+
 ### HTTP 接口
 
 | 方法 | 路径 | 用途 |

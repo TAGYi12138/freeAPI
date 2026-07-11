@@ -76,6 +76,34 @@ def content_text(content: Any) -> str:
     return ""
 
 
+MAX_IMAGES_PER_REQUEST = 10
+
+
+def extract_images(messages: list[dict[str, Any]]) -> list[str]:
+    """Collect ``image_url`` sources (http(s) or data: URLs) from the last
+    user message's content parts, in order."""
+    for m in reversed(messages):
+        if m.get("role") != "user":
+            continue
+        content = m.get("content")
+        if not isinstance(content, list):
+            return []
+        images: list[str] = []
+        for part in content:
+            if not isinstance(part, dict) or part.get("type") != "image_url":
+                continue
+            image_url = part.get("image_url")
+            url = (
+                image_url.get("url")
+                if isinstance(image_url, dict)
+                else image_url
+            )
+            if isinstance(url, str) and url:
+                images.append(url)
+        return images
+    return []
+
+
 def build_prompt(messages: list[dict[str, Any]]) -> str:
     """Flatten an OpenAI messages array into one prompt for a new conversation.
 
