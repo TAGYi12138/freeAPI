@@ -195,15 +195,23 @@ def main() -> int:
 
     if not args.skip_langchain:
         def t_langchain():
+            import langchain_openai
             from langchain_openai import ChatOpenAI
 
+            print(f"langchain-openai 版本: {langchain_openai.__version__}")
             llm = ChatOpenAI(
                 model=args.models[0], base_url=BASE_URL, api_key=token()
             )
             msg = llm.invoke("用一个词形容大海")
-            assert msg.content
-            chunks = [c.content for c in llm.stream("从1数到3") if c.content]
-            assert chunks, "LangChain 流式无内容"
+            print(f"invoke 原始返回: content={msg.content!r}")
+            print(f"response_metadata: {msg.response_metadata}")
+            assert msg.content, f"invoke 内容为空: {msg!r}"
+            raw_chunks = list(llm.stream("从1数到3"))
+            for i, c in enumerate(raw_chunks[:8]):
+                print(f"stream chunk[{i}]: content={c.content!r} "
+                      f"extras={c.additional_kwargs}")
+            chunks = [c.content for c in raw_chunks if c.content]
+            assert chunks, f"LangChain 流式无内容（共{len(raw_chunks)}个原始块）"
             return f"invoke={msg.content[:30]!r}, stream={len(chunks)}块"
 
         run("LangChain ChatOpenAI（invoke + stream）", t_langchain)
@@ -224,7 +232,8 @@ def main() -> int:
                 | StrOutputParser()
             )
             out = chain.invoke({"q": "天空为什么是蓝的？"})
-            assert out.strip()
+            print(f"LCEL 原始返回: {out!r}")
+            assert out.strip(), f"LCEL 输出为空: {out!r}"
             return out[:50]
 
         run("LangChain LCEL 链", t_langchain_chain)
