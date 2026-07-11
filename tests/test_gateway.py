@@ -12,6 +12,7 @@ from freeapi.gateway import create_app
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("FREEAPI_TOKEN", "test-token")
     settings = Settings(
+        adapter="bailian",
         profile_dir=tmp_path / "profile",
         db_path=tmp_path / "db.sqlite",
     )
