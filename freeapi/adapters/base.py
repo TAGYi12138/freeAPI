@@ -67,8 +67,15 @@ class ProviderAdapter(ABC):
         text: str,
         model_param: dict[str, Any] | None = None,
         images: list[str] | None = None,
+        mode: str | None = None,
     ) -> None:
-        """Focus the input, type the message and submit it."""
+        """Focus the input, type the message and submit it. ``mode`` is an
+        optional provider-specific conversation mode to select first."""
+
+    async def cleanup_conversation(self, page: Page) -> None:
+        """Best-effort removal of a throwaway conversation after a stateless
+        job completes. Default: nothing to clean up."""
+        return
 
     @abstractmethod
     async def observe_response(

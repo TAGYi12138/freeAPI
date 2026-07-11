@@ -167,6 +167,11 @@ class Worker:
         keep_open = False
         try:
             await self._converse(job, page)
+            if job.fresh_tab:
+                try:
+                    await self.adapter.cleanup_conversation(page)
+                except Exception:  # noqa: BLE001
+                    logger.exception("conversation cleanup failed for job %s", job.id)
         except AdapterError as error:
             # Leave the tab showing the provider's login wall so the user can
             # sign in there, unless a working tab already sits on the site.
@@ -209,6 +214,7 @@ class Worker:
             job.text,
             model_param=job.options.get("model_param"),
             images=job.options.get("images"),
+            mode=job.options.get("mode"),
         )
         self._set_state(job, JobState.SUBMITTED)
         self._set_state(job, JobState.WAITING_FOR_RESPONSE)
