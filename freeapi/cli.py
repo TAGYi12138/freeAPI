@@ -14,6 +14,7 @@ from .config import (
     DEFAULT_PROFILE_DIR,
     Settings,
     load_or_create_token,
+    profile_dir_for,
 )
 
 
@@ -23,7 +24,17 @@ def main(argv: list[str] | None = None) -> int:
 
     serve = sub.add_parser("serve", help="start the local gateway")
     serve.add_argument("--port", type=int, default=DEFAULT_PORT)
-    serve.add_argument("--profile", type=Path, default=DEFAULT_PROFILE_DIR)
+    serve.add_argument(
+        "--adapter",
+        default="bailian",
+        help="provider adapter to serve (bailian / deepseek)",
+    )
+    serve.add_argument(
+        "--profile",
+        type=Path,
+        default=None,
+        help="browser profile dir (default: ~/.freeapi/profiles/<adapter>)",
+    )
     serve.add_argument(
         "--headless",
         action="store_true",
@@ -89,7 +100,9 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(name)s %(message)s")
 
     if args.command == "serve":
-        return _serve(args.port, args.profile, headless=args.headless)
+        return _serve(
+            args.port, args.profile, headless=args.headless, adapter=args.adapter
+        )
     if args.command == "open":
         return asyncio.run(_open(args.profile))
     if args.command == "send":
@@ -106,14 +119,28 @@ def main(argv: list[str] | None = None) -> int:
     return 1
 
 
-def _serve(port: int, profile: Path, headless: bool = False) -> int:
+def _serve(
+    port: int,
+    profile: Path | None,
+    headless: bool = False,
+    adapter: str = "bailian",
+) -> int:
     import uvicorn
 
+    from .adapters import ADAPTERS
     from .gateway import create_app
 
+    if adapter not in ADAPTERS:
+        print(f"未知适配器：{adapter}（可用：{', '.join(sorted(ADAPTERS))}）")
+        return 1
     load_or_create_token()
     print(f"访问令牌可通过 `freeapi token` 查看；服务只监听 {DEFAULT_HOST}。")
-    settings = Settings(port=port, profile_dir=profile, headless=headless)
+    settings = Settings(
+        port=port,
+        profile_dir=profile or profile_dir_for(adapter),
+        headless=headless,
+        adapter=adapter,
+    )
     uvicorn.run(create_app(settings), host=DEFAULT_HOST, port=port, log_level="info")
     return 0
 
@@ -161,7 +188,7 @@ class _GatewayClient:
             return json.loads(response.read().decode("utf-8"))
 
     def create_session(self) -> str:
-        return self.post("/v1/sessions", {"adapter": "bailian"})["id"]
+        return self.post("/v1/sessions", {})["id"]
 
     def stream_job(self, session_id: str, text: str, show_think: bool) -> int:
         """Send one message and stream its reply to stdout. Thinking-trace

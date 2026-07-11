@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import mimetypes
+import re
 import tempfile
 import time
 import urllib.parse
@@ -14,6 +15,11 @@ from typing import Any
 
 from playwright.async_api import Page
 
+from ..openai_compat import (
+    KNOWN_MODELS,
+    build_model_param,
+    resolve_model_id,
+)
 from ..state import JobState
 from .base import (
     CHANNEL_ANSWER,
@@ -287,9 +293,32 @@ def parse_sse_answer(raw: str) -> str:
     return parse_sse_message(raw)[1]
 
 
+_MODEL_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
+
 class BailianAdapter(ProviderAdapter):
     adapter_id = "bailian"
     target_url = EXPERIENCE_URL
+    url_fragment = "bailian.console.aliyun.com"
+    known_models = KNOWN_MODELS
+
+    @classmethod
+    def build_options(cls, model: str, params: dict[str, Any]) -> dict[str, Any]:
+        model_id = resolve_model_id(model)
+        if not _MODEL_ID_RE.fullmatch(model_id):
+            raise ValueError("invalid model")
+        return {
+            "model_id": model_id,
+            "model_param": build_model_param(
+                temperature=params.get("temperature"),
+                top_p=params.get("top_p"),
+                stop=params.get("stop"),
+                max_tokens=params.get("max_tokens"),
+                enable_thinking=params.get("enable_thinking"),
+                thinking_budget=params.get("thinking_budget"),
+                enable_search=params.get("enable_search"),
+            ),
+        }
 
     def __init__(self) -> None:
         self._baseline_id: str = ""

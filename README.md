@@ -39,8 +39,13 @@ playwright install chromium
 
 ```bash
 freeapi serve
-freeapi serve --headless   # 无头模式（可能触发更多风控/登录弹窗）
+freeapi serve --headless            # 无头模式（可能触发更多风控/登录弹窗）
+freeapi serve --adapter deepseek    # 改用 DeepSeek 网页版（需先登录，见下）
 ```
+
+每个适配器使用独立的浏览器配置目录（`~/.freeapi/profiles/<adapter>`），
+同一时刻一个网关只服务一个适配器；需要同时用多个提供方时，
+用不同 `--port` 各起一个 `serve`。
 
 2. 发送消息并流式接收回复：
 
@@ -120,6 +125,20 @@ client.chat.completions.create(
     ]}],
 )
 ```
+
+### DeepSeek 适配器
+
+`freeapi serve --adapter deepseek` 把同一套 OpenAI 兼容接口对接到
+DeepSeek 网页版（chat.deepseek.com）：
+
+- DeepSeek 网页版必须登录：首次使用先启动 `serve`（非无头），在弹出的
+  浏览器里登录一次，登录态会保存在 `~/.freeapi/profiles/deepseek`。
+- 模型：`deepseek-chat`（默认，关闭深度思考）、`deepseek-reasoner`
+  （开启深度思考，思考过程在 `reasoning_content` 返回）。
+- 参数：`enable_thinking` / `enable_search`（extra_body）直接注入请求体的
+  `thinking_enabled` / `search_enabled`；采样类参数（temperature 等）网页版
+  不支持，会被忽略。
+- 结构化输出、工具调用、流式与百炼适配器行为一致。
 
 ### HTTP 接口
 

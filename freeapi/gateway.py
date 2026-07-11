@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 import secrets
 import time
 import uuid
@@ -18,11 +17,8 @@ from .adapters import ADAPTERS
 from .browser import BrowserController
 from .config import MAX_MESSAGE_CHARS, Settings, load_or_create_token
 from .openai_compat import (
-    KNOWN_MODELS,
     MAX_IMAGES_PER_REQUEST,
-    MODEL_ID,
     RETRY_INSTRUCTION,
-    build_model_param,
     build_prompt,
     chunk,
     completion,
@@ -31,7 +27,6 @@ from .openai_compat import (
     extract_json,
     format_instruction,
     parse_tool_calls,
-    resolve_model_id,
     tools_instruction,
 )
 from .state import is_terminal
@@ -40,7 +35,7 @@ from .worker import EVENT_STREAM_END, Worker
 
 
 class CreateSessionRequest(BaseModel):
-    adapter: str = "bailian"
+    adapter: str | None = None
 
 
 class SendMessageRequest(BaseModel):
@@ -55,11 +50,8 @@ class ChatMessage(BaseModel):
     tool_call_id: str | None = None
 
 
-_MODEL_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
-
-
 class ChatCompletionRequest(BaseModel):
-    model: str = MODEL_ID
+    model: str = ""
     messages: list[ChatMessage] = Field(min_length=1)
     stream: bool = False
     response_format: dict[str, Any] | None = None
@@ -69,7 +61,7 @@ class ChatCompletionRequest(BaseModel):
     top_p: float | None = Field(default=None, gt=0, le=1)
     stop: str | list[str] | None = None
     max_tokens: int | None = Field(default=None, ge=1)
-    # Bailian-specific switches; OpenAI SDK clients pass them via extra_body.
+    # Provider switches; OpenAI SDK clients pass them via extra_body.
     enable_thinking: bool | None = None
     thinking_budget: int | None = Field(default=None, ge=1, le=32768)
     enable_search: bool | None = None
@@ -80,11 +72,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     token = load_or_create_token()
 
     store = Store(settings.db_path)
-    adapter_cls = ADAPTERS["bailian"]
+    adapter_cls = ADAPTERS[settings.adapter]
     browser = BrowserController(
         settings.profile_dir,
         headless=settings.headless,
-        target_url_fragment="bailian.console.aliyun.com",
+        target_url_fragment=adapter_cls.url_fragment,
     )
     worker = Worker(settings, browser, adapter_cls(), store)
 
@@ -127,11 +119,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/v1/sessions", dependencies=[Depends(require_token)])
     async def create_session(body: CreateSessionRequest) -> dict[str, Any]:
-        if body.adapter not in ADAPTERS:
-            raise HTTPException(status_code=400, detail="unknown adapter")
+        adapter_id = body.adapter or settings.adapter
+        if adapter_id != settings.adapter:
+            raise HTTPException(
+                status_code=400,
+                detail=f"gateway is serving adapter '{settings.adapter}'",
+            )
         session_id = uuid.uuid4().hex
-        store.create_session(session_id, body.adapter)
-        return {"id": session_id, "adapter": body.adapter}
+        store.create_session(session_id, adapter_id)
+        return {"id": session_id, "adapter": adapter_id}
 
     @app.get("/v1/sessions/{session_id}", dependencies=[Depends(require_token)])
     async def get_session(session_id: str) -> dict[str, Any]:
@@ -211,7 +207,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "created": int(time.time()),
                     "owned_by": "freeapi",
                 }
-                for model in KNOWN_MODELS
+                for model in adapter_cls.known_models
             ],
         }
 
@@ -219,7 +215,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Stateless protocol -> every request runs in its own fresh tab,
         # i.e. a brand-new page conversation.
         session_id = uuid.uuid4().hex
-        store.create_session(session_id, "bailian")
+        store.create_session(session_id, settings.adapter)
         try:
             job = worker.submit(
                 session_id, prompt, None, fresh_tab=True, options=options
@@ -281,9 +277,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 detail=f"flattened prompt exceeds {MAX_MESSAGE_CHARS} characters",
             )
 
-        model_id = resolve_model_id(body.model)
-        if not _MODEL_ID_RE.fullmatch(model_id):
-            raise HTTPException(status_code=400, detail="invalid model")
+        try:
+            options: dict[str, Any] = adapter_cls.build_options(
+                body.model,
+                {
+                    "temperature": body.temperature,
+                    "top_p": body.top_p,
+                    "stop": body.stop,
+                    "max_tokens": body.max_tokens,
+                    "enable_thinking": body.enable_thinking,
+                    "thinking_budget": body.thinking_budget,
+                    "enable_search": body.enable_search,
+                },
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error))
         if len(images) > MAX_IMAGES_PER_REQUEST:
             raise HTTPException(status_code=400, detail="too many images")
         for url in images:
@@ -291,23 +299,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(
                     status_code=400, detail="image_url must be http(s) or data URL"
                 )
-        options: dict[str, Any] = {
-            "model_id": model_id,
-            "model_param": build_model_param(
-                temperature=body.temperature,
-                top_p=body.top_p,
-                stop=body.stop,
-                max_tokens=body.max_tokens,
-                enable_thinking=body.enable_thinking,
-                thinking_budget=body.thinking_budget,
-                enable_search=body.enable_search,
-            ),
-        }
         if images:
             options["images"] = images
 
         cid = completion_id()
-        model = body.model
+        model = body.model or adapter_cls.known_models[0]
 
         if not body.stream:
             content, reasoning = await _collect(_submit_fresh(prompt, options))
