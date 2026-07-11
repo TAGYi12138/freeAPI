@@ -22,9 +22,19 @@ from .base import (
 
 CHAT_URL = "https://chat.deepseek.com/"
 
-DEFAULT_MODEL = "deepseek-chat"
-KNOWN_MODELS = [DEFAULT_MODEL, "deepseek-reasoner"]
-MODEL_ALIASES = {"deepseek": DEFAULT_MODEL, "": DEFAULT_MODEL}
+DEFAULT_MODEL = "deepseek-v4-flash"
+PRO_MODEL = "deepseek-v4-pro"
+KNOWN_MODELS = [DEFAULT_MODEL, PRO_MODEL]
+MODEL_ALIASES = {
+    "deepseek": DEFAULT_MODEL,
+    "": DEFAULT_MODEL,
+    "deepseek-chat": DEFAULT_MODEL,
+    "deepseek-reasoner": DEFAULT_MODEL,
+}
+
+# New-conversation mode tabs; 快速模式 serves deepseek-v4-flash and 专家模式
+# deepseek-v4-pro (both support deep thinking).
+MODE_LABELS = {DEFAULT_MODEL: "快速模式", PRO_MODEL: "专家模式"}
 
 INPUT_SELECTORS = ["textarea#chat-input", "textarea"]
 
@@ -34,6 +44,37 @@ STOP_SELECTORS = [
     '[class*="stop" i]',
     'button:has-text("停止")',
 ]
+
+# The "..." trigger that appears when hovering a sidebar conversation item.
+SIDEBAR_MENU_TRIGGER_SELECTORS = [
+    '[class*="ellipsis" i]',
+    '[class*="more" i]',
+    '[class*="icon"]',
+]
+
+# In-page API used by the sidebar's own delete action.
+_DELETE_SESSION_JS = """
+async (sessionId) => {
+  let token = '';
+  try {
+    const raw = localStorage.getItem('userToken');
+    if (raw) token = (JSON.parse(raw) || {}).value || '';
+  } catch (e) {}
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers['Authorization'] = 'Bearer ' + token;
+  try {
+    const res = await fetch('/api/v0/chat_session/delete', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ chat_session_id: sessionId }),
+      credentials: 'include',
+    });
+    return res.status;
+  } catch (e) {
+    return 0;
+  }
+}
+"""
 
 # Shown on the login wall when there is no signed-in account. DeepSeek's web
 # chat requires login, so these mean the user must sign in manually once.
@@ -223,16 +264,21 @@ class DeepSeekAdapter(ProviderAdapter):
 
     @classmethod
     def build_options(cls, model: str, params: dict[str, Any]) -> dict[str, Any]:
-        model = MODEL_ALIASES.get((model or "").strip(), (model or "").strip())
+        requested = (model or "").strip()
+        model = MODEL_ALIASES.get(requested, requested)
         if model not in KNOWN_MODELS:
             raise ValueError("unknown model for the deepseek adapter")
         thinking = params.get("enable_thinking")
         if thinking is None:
-            thinking = model == "deepseek-reasoner"
+            thinking = requested == "deepseek-reasoner"
         model_param: dict[str, Any] = {"thinking_enabled": bool(thinking)}
-        if params.get("enable_search") is not None:
-            model_param["search_enabled"] = bool(params["enable_search"])
-        return {"model_param": model_param}
+        search = params.get("enable_search")
+        if search is None and model == DEFAULT_MODEL:
+            # 快速模式 is used with smart search switched off by default.
+            search = False
+        if search is not None:
+            model_param["search_enabled"] = bool(search)
+        return {"model_param": model_param, "mode": MODE_LABELS[model]}
 
     async def detect_page(self, page: Page) -> bool:
         return "chat.deepseek.com" in page.url
@@ -262,8 +308,11 @@ class DeepSeekAdapter(ProviderAdapter):
         text: str,
         model_param: dict[str, Any] | None = None,
         images: list[str] | None = None,
+        mode: str | None = None,
     ) -> None:
         textarea = await self.wait_for_input(page, timeout_s=30.0)
+        if mode:
+            await self._select_mode(page, mode)
         await page.evaluate(DS_HOOK_JS)
         self._sse_baseline = await page.evaluate(_SSE_COUNT_JS)
         await page.evaluate(
@@ -282,6 +331,63 @@ class DeepSeekAdapter(ProviderAdapter):
         raise AdapterError(
             JobState.SITE_CHANGED, "message was not submitted (input not cleared)"
         )
+
+    async def _select_mode(self, page: Page, mode: str) -> None:
+        """Click the mode tab (快速模式 / 专家模式) shown on a new conversation.
+        Silently a no-op mid-conversation, where the tabs are gone."""
+        try:
+            button = page.get_by_text(mode, exact=True).first
+            if await button.count() > 0 and await button.is_visible():
+                await button.click()
+                await asyncio.sleep(0.3)
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def cleanup_conversation(self, page: Page) -> None:
+        """Best-effort deletion of the throwaway conversation a stateless
+        (fresh-tab) request created, so the sidebar does not fill up.
+        Tries the sidebar's own delete API first, then falls back to the UI
+        flow (hover the item, open its "..." menu, click 删除)."""
+        session_id = page.url.split("?")[0].rstrip("/").rsplit("/", 1)[-1]
+        if (
+            "chat.deepseek.com" not in page.url
+            or not session_id
+            or "deepseek.com" in session_id
+        ):
+            return
+        try:
+            status = await page.evaluate(_DELETE_SESSION_JS, session_id)
+            if status == 200:
+                return
+        except Exception:  # noqa: BLE001
+            pass
+        await self._delete_via_sidebar(page, session_id)
+
+    async def _delete_via_sidebar(self, page: Page, session_id: str) -> None:
+        try:
+            item = page.locator(f'[href*="{session_id}"]').first
+            if await item.count() == 0:
+                return
+            await item.hover()
+            await asyncio.sleep(0.3)
+            for selector in SIDEBAR_MENU_TRIGGER_SELECTORS:
+                trigger = item.locator(selector).last
+                if await trigger.count() > 0 and await trigger.is_visible():
+                    await trigger.click()
+                    break
+            else:
+                return
+            await asyncio.sleep(0.3)
+            delete = page.get_by_text("删除", exact=True).first
+            if await delete.count() == 0 or not await delete.is_visible():
+                return
+            await delete.click()
+            await asyncio.sleep(0.3)
+            confirm = page.get_by_text("删除", exact=True).last
+            if await confirm.count() > 0 and await confirm.is_visible():
+                await confirm.click()
+        except Exception:  # noqa: BLE001
+            pass
 
     async def _upload_images(self, page: Page, images: list[str]) -> None:
         directory = Path(tempfile.mkdtemp(prefix="freeapi-img-"))

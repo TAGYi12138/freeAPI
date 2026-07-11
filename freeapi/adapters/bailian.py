@@ -373,6 +373,7 @@ class BailianAdapter(ProviderAdapter):
         text: str,
         model_param: dict[str, Any] | None = None,
         images: list[str] | None = None,
+        mode: str | None = None,
     ) -> None:
         textarea = await self.wait_for_input(page, timeout_s=30.0)
         baseline = await self._latest_assistant(page)

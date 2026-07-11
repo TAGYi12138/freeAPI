@@ -136,11 +136,16 @@ DeepSeek 网页版（chat.deepseek.com）：
   登录态会保存在 `~/.freeapi/profiles/deepseek`。也可以直接启动 `serve`
   （非无头）后发一个请求：请求会以 `login_required` 失败，但登录页标签
   会保留在浏览器里，在里面登录后重试即可。
-- 模型：`deepseek-chat`（默认，关闭深度思考）、`deepseek-reasoner`
-  （开启深度思考，思考过程在 `reasoning_content` 返回）。
+- 模型：`deepseek-v4-flash`（默认，快速模式，默认关闭智能搜索）、
+  `deepseek-v4-pro`（专家模式）；新对话会先自动点选对应模式。旧模型名
+  `deepseek-chat`（= flash）和 `deepseek-reasoner`（= flash + 深度思考，
+  思考过程在 `reasoning_content` 返回）仍可用。
 - 参数：`enable_thinking` / `enable_search`（extra_body）直接注入请求体的
   `thinking_enabled` / `search_enabled`；采样类参数（temperature 等）网页版
   不支持，会被忽略。
+- OpenAI 兼容接口每个请求新开一个对话；请求完成后会自动删除该临时对话
+  （先调用页面的删除接口，失败则回退到侧边栏悬停 → “…” → 删除的界面操作），
+  避免侧边栏被临时会话塞满。
 - 结构化输出、工具调用、流式与百炼适配器行为一致。
 
 ### HTTP 接口
