@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import sys
 import time
 import traceback
@@ -29,6 +30,7 @@ DEFAULT_MODELS = [
 ]
 
 RESULTS: list[tuple[str, str, float, str]] = []
+DELAY_RANGE: tuple[float, float] = (0.0, 0.0)
 
 
 def token() -> str:
@@ -42,6 +44,10 @@ def token() -> str:
 
 
 def run(name: str, fn) -> None:
+    if RESULTS and DELAY_RANGE[1] > 0:
+        pause = random.uniform(*DELAY_RANGE)
+        print(f"\n(等待 {pause:.0f}s 避免触发限速...)")
+        time.sleep(pause)
     print(f"\n=== {name} ===")
     start = time.time()
     try:
@@ -58,7 +64,18 @@ def main() -> int:
     parser.add_argument("--models", nargs="*", default=DEFAULT_MODELS)
     parser.add_argument("--skip-langchain", action="store_true")
     parser.add_argument("--skip-tools", action="store_true")
+    parser.add_argument(
+        "--delay", type=float, default=15.0,
+        help="用例之间的最小间隔秒数（默认15，会另加随机抖动）",
+    )
+    parser.add_argument(
+        "--jitter", type=float, default=10.0,
+        help="在 --delay 基础上额外叠加的随机秒数上限（默认10）",
+    )
     args = parser.parse_args()
+
+    global DELAY_RANGE
+    DELAY_RANGE = (args.delay, args.delay + max(args.jitter, 0.0))
 
     from openai import OpenAI
 
