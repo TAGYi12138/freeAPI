@@ -131,8 +131,11 @@ client.chat.completions.create(
 `freeapi serve --adapter deepseek` 把同一套 OpenAI 兼容接口对接到
 DeepSeek 网页版（chat.deepseek.com）：
 
-- DeepSeek 网页版必须登录：首次使用先启动 `serve`（非无头），在弹出的
-  浏览器里登录一次，登录态会保存在 `~/.freeapi/profiles/deepseek`。
+- DeepSeek 网页版必须登录：首次使用先运行 `freeapi open --adapter deepseek`
+  （需先停掉占用同一 profile 的 `serve`），在弹出的浏览器里登录一次，
+  登录态会保存在 `~/.freeapi/profiles/deepseek`。也可以直接启动 `serve`
+  （非无头）后发一个请求：请求会以 `login_required` 失败，但登录页标签
+  会保留在浏览器里，在里面登录后重试即可。
 - 模型：`deepseek-chat`（默认，关闭深度思考）、`deepseek-reasoner`
   （开启深度思考，思考过程在 `reasoning_content` 返回）。
 - 参数：`enable_thinking` / `enable_search`（extra_body）直接注入请求体的
