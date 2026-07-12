@@ -187,9 +187,30 @@ def test_parse_tool_calls_wrapped_and_bare() -> None:
     assert fenced is not None
 
 
+def test_parse_tool_calls_tag_wrapped_bare_array() -> None:
+    tagged = parse_tool_calls(
+        "查询重庆天气，用 web_tool 搜索一下。\n"
+        '<tool_calls> [{"name": "web_tool", "arguments": '
+        '{"task": "查询重庆天气", "mode": "search"}}] </tool_calls>'
+    )
+    assert tagged is not None and len(tagged) == 1
+    assert tagged[0]["function"]["name"] == "web_tool"
+    assert '"mode": "search"' in tagged[0]["function"]["arguments"]
+
+
+def test_parse_tool_calls_skips_non_call_json() -> None:
+    mixed = parse_tool_calls(
+        '参考数据 {"answer": 42}：\n'
+        '{"tool_calls": [{"name": "f", "arguments": {}}]}'
+    )
+    assert mixed is not None and mixed[0]["function"]["name"] == "f"
+
+
 def test_parse_tool_calls_rejects_plain_replies() -> None:
     assert parse_tool_calls("你好！有什么可以帮你的？") is None
     assert parse_tool_calls('{"answer": 42}') is None
+    assert parse_tool_calls('[{"name": "张三", "age": 3}]') is None
+    assert parse_tool_calls("[1, 2, 3]") is None
 
 
 def test_completion_with_tool_calls() -> None:

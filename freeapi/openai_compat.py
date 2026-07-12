@@ -150,9 +150,10 @@ _TOOLS_INSTRUCTION_HEAD = (
 )
 
 _TOOLS_INSTRUCTION_TAIL = (
-    "\n当你需要调用工具时，只输出如下格式的 JSON，不要输出任何其他文字、"
-    "解释或 Markdown 代码块标记：\n"
+    "\n当你需要调用工具时，整条回复必须是且只能是如下格式的一个 JSON 对象：\n"
     '{"tool_calls": [{"name": "<工具名>", "arguments": {<参数对象>}}]}\n'
+    "严格禁止：JSON 前后的任何文字或解释、Markdown 代码块标记、"
+    "<tool_calls> 之类的 XML/HTML 标签包裹。\n"
     "不需要调用工具时，直接正常用自然语言回答，不要提及工具格式。"
 )
 
@@ -183,20 +184,34 @@ def tools_instruction(tools: Any) -> str:
 def parse_tool_calls(text: str) -> list[dict[str, Any]] | None:
     """Parse a reply into OpenAI-format ``tool_calls``, or None.
 
-    Accepts either ``{"tool_calls": [...]}`` or a bare single call
-    ``{"name": ..., "arguments": ...}``, with or without surrounding prose.
+    Accepts ``{"tool_calls": [...]}``, a bare single call
+    ``{"name": ..., "arguments": ...}``, or a bare call array
+    ``[{"name": ..., "arguments": ...}]``, with or without surrounding
+    prose, code fences, or tag wrappers like ``<tool_calls>``. Scans every
+    balanced JSON value in the text and returns the first that matches.
     """
-    extracted = extract_json(text)
-    if extracted is None:
-        return None
-    value = json.loads(extracted)
-    if not isinstance(value, dict):
-        return None
+    for value in iter_json_values(text):
+        calls = _convert_tool_calls(value)
+        if calls:
+            return calls
+    return None
+
+
+def _convert_tool_calls(value: Any) -> list[dict[str, Any]] | None:
     raw_calls: Any
-    if isinstance(value.get("tool_calls"), list):
+    if isinstance(value, dict) and isinstance(value.get("tool_calls"), list):
         raw_calls = value["tool_calls"]
-    elif "name" in value and "arguments" in value:
+    elif isinstance(value, dict) and "name" in value and "arguments" in value:
         raw_calls = [value]
+    elif isinstance(value, list) and value and all(
+        isinstance(item, dict)
+        and (
+            isinstance(item.get("function"), dict)
+            or ("name" in item and "arguments" in item)
+        )
+        for item in value
+    ):
+        raw_calls = value
     else:
         return None
     calls: list[dict[str, Any]] = []
@@ -249,16 +264,28 @@ def extract_json(text: str) -> str | None:
     first position where a balanced JSON value can be decoded. Returns the
     canonical (re-serialized) JSON string, or None when nothing parses.
     """
-    decoder = json.JSONDecoder()
-    for index, char in enumerate(text):
-        if char not in "{[":
-            continue
-        try:
-            value, _ = decoder.raw_decode(text[index:])
-        except ValueError:
-            continue
+    for value in iter_json_values(text):
         return json.dumps(value, ensure_ascii=False)
     return None
+
+
+def iter_json_values(text: str):
+    """Yield every balanced JSON object/array decodable from ``text``,
+    in order of appearance, skipping positions inside a prior match."""
+    decoder = json.JSONDecoder()
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char not in "{[":
+            index += 1
+            continue
+        try:
+            value, end = decoder.raw_decode(text[index:])
+        except ValueError:
+            index += 1
+            continue
+        yield value
+        index += end
 
 
 def completion_id() -> str:
