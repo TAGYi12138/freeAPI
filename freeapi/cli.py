@@ -26,8 +26,10 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--port", type=int, default=DEFAULT_PORT)
     serve.add_argument(
         "--adapter",
-        default="deepseek",
-        help="provider adapter to serve (deepseek / bailian / glm)",
+        default="all",
+        help="adapter(s) to serve: all (default), a single one "
+        "(deepseek / bailian / glm) or a comma-separated list; requests are "
+        "routed by model name",
     )
     serve.add_argument(
         "--profile",
@@ -135,23 +137,37 @@ def _serve(
     port: int,
     profile: Path | None,
     headless: bool = False,
-    adapter: str = "deepseek",
+    adapter: str = "all",
 ) -> int:
     import uvicorn
 
     from .adapters import ADAPTERS
+    from .config import ALL_ADAPTERS
     from .gateway import create_app
 
-    if adapter not in ADAPTERS:
-        print(f"未知适配器：{adapter}（可用：{', '.join(sorted(ADAPTERS))}）")
+    if adapter == "all":
+        adapter_ids = list(ALL_ADAPTERS)
+    else:
+        adapter_ids = [a.strip() for a in adapter.split(",") if a.strip()]
+    unknown = [a for a in adapter_ids if a not in ADAPTERS]
+    if unknown or not adapter_ids:
+        print(
+            f"未知适配器：{', '.join(unknown) or adapter}"
+            f"（可用：all, {', '.join(sorted(ADAPTERS))}）"
+        )
+        return 1
+    if profile is not None and len(adapter_ids) > 1:
+        print("--profile 只能配合单个适配器使用")
         return 1
     load_or_create_token()
     print(f"访问令牌可通过 `freeapi token` 查看；服务只监听 {DEFAULT_HOST}。")
+    print(f"服务适配器：{', '.join(adapter_ids)}（按模型名自动路由）")
     settings = Settings(
         port=port,
-        profile_dir=profile or profile_dir_for(adapter),
+        profile_dir=profile or profile_dir_for(adapter_ids[0]),
         headless=headless,
-        adapter=adapter,
+        adapter=adapter_ids[0],
+        adapters=adapter_ids,
     )
     uvicorn.run(create_app(settings), host=DEFAULT_HOST, port=port, log_level="info")
     return 0
