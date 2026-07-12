@@ -38,18 +38,20 @@ playwright install chromium
 1. 启动本地网关：
 
 ```bash
-freeapi serve                       # 默认 DeepSeek 适配器 + 无头模式（需先登录，见下）
+freeapi serve                       # 默认同时挂全部适配器，按模型名自动路由
 freeapi serve --no-headless         # 显示浏览器窗口（首次登录或排查问题时用）
-freeapi serve --adapter bailian     # 改用阿里云百炼
+freeapi serve --adapter glm         # 只挂单个适配器
+freeapi serve --adapter deepseek,glm  # 逗号分隔挂多个
 ```
 
-> 默认适配器为 DeepSeek，且默认无头运行。首次使用请先用
-> `freeapi open`（带窗口，默认也是 DeepSeek）完成登录，登录态保存在配置目录后，
-> `serve` 就能无头复用。
+> 默认 `--adapter all`：一个网关同时服务 deepseek / glm / bailian，
+> `/v1/chat/completions` 按请求的 `model` 自动路由到对应适配器
+> （如 `deepseek-v4-flash` → DeepSeek，`glm-5.2` → GLM，其余 id 兜底走
+> Bailian），`/v1/models` 返回全部可用模型。各适配器的浏览器按需启动，
+> 用不到的提供方不会打开浏览器。默认无头运行，首次使用请先对需要登录的
+> 提供方运行 `freeapi open --adapter <名字>` 完成登录。
 
-每个适配器使用独立的浏览器配置目录（`~/.freeapi/profiles/<adapter>`），
-同一时刻一个网关只服务一个适配器；需要同时用多个提供方时，
-用不同 `--port` 各起一个 `serve`。
+每个适配器使用独立的浏览器配置目录（`~/.freeapi/profiles/<adapter>`）。
 
 2. 发送消息并流式接收回复：
 

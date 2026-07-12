@@ -23,11 +23,20 @@ MAX_MESSAGE_CHARS = 30000
 MAX_QUEUE_SIZE = 16
 
 
+# Routing order for multi-adapter serving: bailian last because it accepts
+# any model id (catch-all).
+ALL_ADAPTERS = ["deepseek", "glm", "bailian"]
+
+
 @dataclass
 class Settings:
     host: str = DEFAULT_HOST
     port: int = DEFAULT_PORT
     adapter: str = "deepseek"
+    # When non-empty, serve all of these adapters at once and route requests
+    # by model name; ``adapter`` / ``profile_dir`` then only apply when a
+    # single adapter is listed.
+    adapters: list[str] = field(default_factory=list)
     profile_dir: Path = field(default_factory=lambda: DEFAULT_PROFILE_DIR)
     db_path: Path = field(default_factory=lambda: DB_FILE)
     headless: bool = False

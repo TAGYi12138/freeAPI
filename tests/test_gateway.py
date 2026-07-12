@@ -143,3 +143,64 @@ def test_chat_completions_validation(client):
 def test_token_env_override(monkeypatch):
     monkeypatch.setenv("FREEAPI_TOKEN", "abc")
     assert load_or_create_token() == "abc"
+
+@pytest.fixture()
+def multi_client(tmp_path, monkeypatch):
+    monkeypatch.setenv("FREEAPI_TOKEN", "test-token")
+    monkeypatch.setenv("FREEAPI_HOME", str(tmp_path))
+    settings = Settings(
+        adapter="deepseek",
+        adapters=["deepseek", "glm", "bailian"],
+        db_path=tmp_path / "db.sqlite",
+    )
+    app = create_app(settings)
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+def test_multi_models_endpoint(multi_client):
+    response = multi_client.get("/v1/models", headers=AUTH)
+    assert response.status_code == 200
+    data = response.json()["data"]
+    ids = [m["id"] for m in data]
+    owners = {m["id"]: m["owned_by"] for m in data}
+    assert "deepseek-v4-flash" in ids
+    assert "glm-5.2" in ids
+    assert "qwen3.7-max" in ids
+    assert owners["glm-5.2"] == "freeapi/glm"
+
+
+def test_multi_session_any_served_adapter(multi_client):
+    for adapter in ["deepseek", "glm", "bailian"]:
+        created = multi_client.post(
+            "/v1/sessions", json={"adapter": adapter}, headers=AUTH
+        )
+        assert created.status_code == 200
+        assert created.json()["adapter"] == adapter
+    rejected = multi_client.post(
+        "/v1/sessions", json={"adapter": "nope"}, headers=AUTH
+    )
+    assert rejected.status_code == 400
+
+
+def test_multi_unknown_model_rejected(tmp_path, monkeypatch):
+    # Without the bailian catch-all, an unrecognized model must 400.
+    monkeypatch.setenv("FREEAPI_TOKEN", "test-token")
+    monkeypatch.setenv("FREEAPI_HOME", str(tmp_path))
+    settings = Settings(
+        adapter="deepseek",
+        adapters=["deepseek", "glm"],
+        db_path=tmp_path / "db.sqlite",
+    )
+    app = create_app(settings)
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "gpt-99",
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+            headers=AUTH,
+        )
+        assert response.status_code == 400
+        assert "unknown model" in response.json()["detail"]

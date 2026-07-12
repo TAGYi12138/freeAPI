@@ -17,7 +17,12 @@ from pydantic import BaseModel, Field
 from . import __version__
 from .adapters import ADAPTERS
 from .browser import BrowserController
-from .config import MAX_MESSAGE_CHARS, Settings, load_or_create_token
+from .config import (
+    MAX_MESSAGE_CHARS,
+    Settings,
+    load_or_create_token,
+    profile_dir_for,
+)
 from .openai_compat import (
     MAX_IMAGES_PER_REQUEST,
     RETRY_INSTRUCTION,
@@ -102,22 +107,59 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     token = load_or_create_token()
 
     store = Store(settings.db_path)
-    adapter_cls = ADAPTERS[settings.adapter]
-    browser = BrowserController(
-        settings.profile_dir,
-        headless=settings.headless,
-        target_url_fragment=adapter_cls.url_fragment,
-    )
-    worker = Worker(settings, browser, adapter_cls(), store)
+    adapter_ids = list(settings.adapters) or [settings.adapter]
+
+    browsers: dict[str, BrowserController] = {}
+    workers: dict[str, Worker] = {}
+    for adapter_id in adapter_ids:
+        cls = ADAPTERS[adapter_id]
+        profile = (
+            settings.profile_dir
+            if len(adapter_ids) == 1
+            else profile_dir_for(adapter_id)
+        )
+        controller = BrowserController(
+            profile,
+            headless=settings.headless,
+            target_url_fragment=cls.url_fragment,
+        )
+        browsers[adapter_id] = controller
+        workers[adapter_id] = Worker(settings, controller, cls(), store)
+
+    default_adapter = adapter_ids[0]
+    worker = workers[default_adapter]
+    browser = browsers[default_adapter]
+
+    def _worker_for_job(job_id: str) -> Worker | None:
+        for candidate in workers.values():
+            if job_id in candidate.jobs:
+                return candidate
+        return None
+
+    def _route_model(
+        model: str, params: dict[str, Any]
+    ) -> tuple[str, dict[str, Any]]:
+        """Resolve a model name to (adapter_id, options), trying the served
+        adapters in configured order (bailian last: it accepts any id)."""
+        errors: list[str] = []
+        for adapter_id in adapter_ids:
+            try:
+                return adapter_id, ADAPTERS[adapter_id].build_options(model, params)
+            except ValueError as error:
+                errors.append(str(error))
+        raise HTTPException(status_code=400, detail="; ".join(errors))
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        worker.start()
+        for w in workers.values():
+            w.start()
         try:
             yield
         finally:
-            await worker.stop()
-            await browser.stop()
+            for w in workers.values():
+                await w.stop()
+            for b in browsers.values():
+                await b.stop()
             store.close()
 
     app = FastAPI(
@@ -129,6 +171,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.worker = worker
     app.state.browser = browser
+    app.state.workers = workers
+    app.state.browsers = browsers
     app.state.store = store
 
     async def require_token(request: Request) -> None:
@@ -156,21 +200,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def health() -> dict[str, Any]:
         return {"status": "ok", "version": __version__}
 
+    async def _adapter_status(adapter_id: str) -> dict[str, Any]:
+        controller = browsers[adapter_id]
+        if not controller.running:
+            return {"browser": "stopped", "page": None}
+        page = await controller.page()
+        readiness = await workers[adapter_id].adapter.inspect_readiness(page)
+        return {"browser": "running", "page": readiness}
+
     @app.get("/v1/browser/status", dependencies=[Depends(require_token)])
     async def browser_status() -> dict[str, Any]:
-        if not browser.running:
-            return {"browser": "stopped", "page": None}
-        page = await browser.page()
-        readiness = await worker.adapter.inspect_readiness(page)
-        return {"browser": "running", "page": readiness}
+        status = await _adapter_status(default_adapter)
+        if len(adapter_ids) > 1:
+            status["adapters"] = {
+                adapter_id: await _adapter_status(adapter_id)
+                for adapter_id in adapter_ids
+            }
+        return status
 
     @app.post("/v1/sessions", dependencies=[Depends(require_token)])
     async def create_session(body: CreateSessionRequest) -> dict[str, Any]:
-        adapter_id = body.adapter or settings.adapter
-        if adapter_id != settings.adapter:
+        adapter_id = body.adapter or default_adapter
+        if adapter_id not in workers:
             raise HTTPException(
                 status_code=400,
-                detail=f"gateway is serving adapter '{settings.adapter}'",
+                detail=f"gateway is serving adapters: {', '.join(adapter_ids)}",
             )
         session_id = uuid.uuid4().hex
         store.create_session(session_id, adapter_id)
@@ -192,17 +246,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         dependencies=[Depends(require_token)],
     )
     async def send_message(session_id: str, body: SendMessageRequest) -> dict[str, Any]:
-        if store.get_session(session_id) is None:
+        row = store.get_session(session_id)
+        if row is None:
             raise HTTPException(status_code=404, detail="session not found")
+        session_worker = workers.get(row["adapter_id"], worker)
         try:
-            job = worker.submit(session_id, body.text, body.idempotency_key)
+            job = session_worker.submit(session_id, body.text, body.idempotency_key)
         except asyncio.QueueFull:
             raise HTTPException(status_code=429, detail="job queue is full")
         return {"job_id": job.id, "state": job.state.value}
 
     @app.get("/v1/jobs/{job_id}", dependencies=[Depends(require_token)])
     async def get_job(job_id: str) -> dict[str, Any]:
-        job = worker.jobs.get(job_id)
+        job_worker = _worker_for_job(job_id)
+        job = job_worker.jobs.get(job_id) if job_worker else None
         if job is not None:
             return {
                 "id": job.id,
@@ -226,7 +283,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/v1/jobs/{job_id}/events", dependencies=[Depends(require_token)])
     async def job_events(job_id: str) -> StreamingResponse:
-        subscription = worker.subscribe(job_id)
+        job_worker = _worker_for_job(job_id)
+        subscription = job_worker.subscribe(job_id) if job_worker else None
         if subscription is None:
             raise HTTPException(status_code=404, detail="job not found")
         _job, queue = subscription
@@ -245,6 +303,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/v1/models", dependencies=[Depends(require_token)])
     async def list_models() -> dict[str, Any]:
+        models: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for adapter_id in adapter_ids:
+            for model in ADAPTERS[adapter_id].known_models:
+                if model not in seen:
+                    seen.add(model)
+                    models.append((model, adapter_id))
         return {
             "object": "list",
             "data": [
@@ -252,24 +317,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "id": model,
                     "object": "model",
                     "created": int(time.time()),
-                    "owned_by": "freeapi",
+                    "owned_by": f"freeapi/{adapter_id}",
                 }
-                for model in adapter_cls.known_models
+                for model, adapter_id in models
             ],
         }
 
-    def _submit_fresh(prompt: str, options: dict[str, Any]) -> asyncio.Queue:
+    def _submit_fresh(
+        prompt: str, options: dict[str, Any], adapter_id: str
+    ) -> asyncio.Queue:
         # Stateless protocol -> every request runs in its own fresh tab,
         # i.e. a brand-new page conversation.
         session_id = uuid.uuid4().hex
-        store.create_session(session_id, settings.adapter)
+        store.create_session(session_id, adapter_id)
+        target_worker = workers[adapter_id]
         try:
-            job = worker.submit(
+            job = target_worker.submit(
                 session_id, prompt, None, fresh_tab=True, options=options
             )
         except asyncio.QueueFull:
             raise HTTPException(status_code=429, detail="job queue is full")
-        subscription = worker.subscribe(job.id)
+        subscription = target_worker.subscribe(job.id)
         assert subscription is not None
         _job, queue = subscription
         return queue
@@ -324,21 +392,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 detail=f"flattened prompt exceeds {MAX_MESSAGE_CHARS} characters",
             )
 
-        try:
-            options: dict[str, Any] = adapter_cls.build_options(
-                body.model,
-                {
-                    "temperature": body.temperature,
-                    "top_p": body.top_p,
-                    "stop": body.stop,
-                    "max_tokens": body.max_tokens,
-                    "enable_thinking": body.enable_thinking,
-                    "thinking_budget": body.thinking_budget,
-                    "enable_search": body.enable_search,
-                },
-            )
-        except ValueError as error:
-            raise HTTPException(status_code=400, detail=str(error))
+        route_adapter, options = _route_model(
+            body.model,
+            {
+                "temperature": body.temperature,
+                "top_p": body.top_p,
+                "stop": body.stop,
+                "max_tokens": body.max_tokens,
+                "enable_thinking": body.enable_thinking,
+                "thinking_budget": body.thinking_budget,
+                "enable_search": body.enable_search,
+            },
+        )
         if len(images) > MAX_IMAGES_PER_REQUEST:
             raise HTTPException(status_code=400, detail="too many images")
         for url in images:
@@ -350,10 +415,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             options["images"] = images
 
         cid = completion_id()
-        model = body.model or adapter_cls.known_models[0]
+        model = body.model or ADAPTERS[route_adapter].known_models[0]
 
         if not body.stream:
-            content, reasoning = await _collect(_submit_fresh(prompt, options))
+            content, reasoning = await _collect(
+                _submit_fresh(prompt, options, route_adapter)
+            )
             if tool_instr:
                 calls = parse_tool_calls(content)
                 if calls is not None:
@@ -367,14 +434,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if extracted is None:
                     retry_prompt = f"{prompt}\n\n{RETRY_INSTRUCTION}"
                     content, reasoning = await _collect(
-                        _submit_fresh(retry_prompt, options)
+                        _submit_fresh(retry_prompt, options, route_adapter)
                     )
                     extracted = extract_json(content)
                 if extracted is not None:
                     content = extracted
             return completion(cid, model, content, reasoning, prompt=prompt)
 
-        queue = _submit_fresh(prompt, options)
+        queue = _submit_fresh(prompt, options, route_adapter)
         include_usage = bool((body.stream_options or {}).get("include_usage"))
 
         async def stream():
@@ -446,10 +513,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/v1/jobs/{job_id}/cancel", dependencies=[Depends(require_token)])
     async def cancel_job(job_id: str) -> dict[str, Any]:
-        job = worker.jobs.get(job_id)
-        if job is None:
+        job_worker = _worker_for_job(job_id)
+        job = job_worker.jobs.get(job_id) if job_worker else None
+        if job is None or job_worker is None:
             raise HTTPException(status_code=404, detail="job not found")
-        accepted = worker.cancel(job_id)
+        accepted = job_worker.cancel(job_id)
         return {"job_id": job_id, "accepted": accepted, "state": job.state.value}
 
     return app
