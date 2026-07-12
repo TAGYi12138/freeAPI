@@ -30,6 +30,7 @@ from .openai_compat import (
     format_instruction,
     parse_tool_calls,
     tools_instruction,
+    usage_chunk,
 )
 from .state import is_terminal
 from .store import Store
@@ -56,6 +57,7 @@ class ChatCompletionRequest(BaseModel):
     model: str = ""
     messages: list[ChatMessage] = Field(min_length=1)
     stream: bool = False
+    stream_options: dict[str, Any] | None = None
     response_format: dict[str, Any] | None = None
     tools: list[dict[str, Any]] | None = None
     tool_choice: Any = None
@@ -355,7 +357,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if tool_instr:
                 calls = parse_tool_calls(content)
                 if calls is not None:
-                    return completion(cid, model, "", reasoning, tool_calls=calls)
+                    return completion(
+                        cid, model, "", reasoning, tool_calls=calls, prompt=prompt
+                    )
             if instruction:
                 # No constrained decoding: validate the reply and retry once
                 # with an explicit correction before returning it raw.
@@ -368,14 +372,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     extracted = extract_json(content)
                 if extracted is not None:
                     content = extracted
-            return completion(cid, model, content, reasoning)
+            return completion(cid, model, content, reasoning, prompt=prompt)
 
         queue = _submit_fresh(prompt, options)
+        include_usage = bool((body.stream_options or {}).get("include_usage"))
 
         async def stream():
             def sse(payload: dict[str, Any]) -> str:
                 return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
+            answer_parts: list[str] = []
+            reasoning_parts: list[str] = []
             yield sse(chunk(cid, model, {"role": "assistant"}))
             while True:
                 message = await queue.get()
@@ -383,16 +390,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 data = message["data"]
                 if event == "response.delta":
                     if data.get("channel") == "reasoning":
+                        reasoning_parts.append(data["text"])
                         yield sse(chunk(cid, model, {"reasoning_content": data["text"]}))
                     elif tool_instr:
                         # The answer may turn out to be a tool call: buffer it
                         # and decide when the reply is complete.
                         pass
                     else:
+                        answer_parts.append(data["text"])
                         yield sse(chunk(cid, model, {"content": data["text"]}))
                 elif event == "response.completed":
                     if tool_instr:
                         text = data.get("text", "")
+                        answer_parts = [text]
                         calls = parse_tool_calls(text)
                         if calls is not None:
                             for index, call in enumerate(calls):
@@ -420,6 +430,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     )
                 elif message is EVENT_STREAM_END or event == "stream.end":
                     break
+            if include_usage:
+                yield sse(
+                    usage_chunk(
+                        cid,
+                        model,
+                        prompt,
+                        "".join(answer_parts),
+                        "".join(reasoning_parts),
+                    )
+                )
             yield "data: [DONE]\n\n"
 
         return StreamingResponse(stream(), media_type="text/event-stream")

@@ -265,6 +265,42 @@ def completion_id() -> str:
     return "chatcmpl-" + uuid.uuid4().hex
 
 
+# Stable per-process fingerprint, mirroring OpenAI's backend-config marker.
+SYSTEM_FINGERPRINT = "fp_" + uuid.uuid4().hex[:10]
+
+
+def estimate_tokens(text: str) -> int:
+    """Rough token estimate: CJK/full-width chars count as one token each,
+    remaining text as one token per four characters."""
+    if not text:
+        return 0
+    cjk = sum(
+        1
+        for ch in text
+        if "\u3000" <= ch <= "\u9fff" or "\uff00" <= ch <= "\uffef"
+    )
+    rest = len(text) - cjk
+    return cjk + (rest + 3) // 4
+
+
+def usage_block(prompt: str, content: str, reasoning: str = "") -> dict[str, Any]:
+    prompt_tokens = estimate_tokens(prompt)
+    reasoning_tokens = estimate_tokens(reasoning)
+    completion_tokens = estimate_tokens(content) + reasoning_tokens
+    return {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": prompt_tokens + completion_tokens,
+        "prompt_tokens_details": {"cached_tokens": 0, "audio_tokens": 0},
+        "completion_tokens_details": {
+            "reasoning_tokens": reasoning_tokens,
+            "audio_tokens": 0,
+            "accepted_prediction_tokens": 0,
+            "rejected_prediction_tokens": 0,
+        },
+    }
+
+
 def chunk(
     cid: str,
     model: str,
@@ -276,9 +312,35 @@ def chunk(
         "object": "chat.completion.chunk",
         "created": int(time.time()),
         "model": model,
+        "system_fingerprint": SYSTEM_FINGERPRINT,
         "choices": [
-            {"index": 0, "delta": delta, "finish_reason": finish_reason}
+            {
+                "index": 0,
+                "delta": delta,
+                "logprobs": None,
+                "finish_reason": finish_reason,
+            }
         ],
+    }
+
+
+def usage_chunk(
+    cid: str,
+    model: str,
+    prompt: str,
+    content: str,
+    reasoning: str = "",
+) -> dict[str, Any]:
+    """Final chunk carrying usage, sent when stream_options.include_usage
+    is set (its choices list is empty, matching the OpenAI API)."""
+    return {
+        "id": cid,
+        "object": "chat.completion.chunk",
+        "created": int(time.time()),
+        "model": model,
+        "system_fingerprint": SYSTEM_FINGERPRINT,
+        "choices": [],
+        "usage": usage_block(prompt, content, reasoning),
     }
 
 
@@ -288,10 +350,12 @@ def completion(
     content: str,
     reasoning: str = "",
     tool_calls: list[dict[str, Any]] | None = None,
+    prompt: str = "",
 ) -> dict[str, Any]:
     message: dict[str, Any] = {
         "role": "assistant",
         "content": None if tool_calls else content,
+        "refusal": None,
     }
     if reasoning:
         message["reasoning_content"] = reasoning
@@ -303,12 +367,14 @@ def completion(
         "object": "chat.completion",
         "created": int(time.time()),
         "model": model,
+        "system_fingerprint": SYSTEM_FINGERPRINT,
         "choices": [
-            {"index": 0, "message": message, "finish_reason": finish_reason}
+            {
+                "index": 0,
+                "message": message,
+                "logprobs": None,
+                "finish_reason": finish_reason,
+            }
         ],
-        "usage": {
-            "prompt_tokens": 0,
-            "completion_tokens": 0,
-            "total_tokens": 0,
-        },
+        "usage": usage_block(prompt, content, reasoning),
     }
