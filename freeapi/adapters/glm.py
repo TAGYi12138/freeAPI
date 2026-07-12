@@ -67,10 +67,19 @@ STOP_SELECTORS = [
     'button:has-text("停止")',
 ]
 
+# The sidebar's 新对话 button; on some views the chat input only appears
+# after starting a new conversation.
+NEW_CHAT_SELECTORS = [
+    "div.new-session",
+    'div.text:text-is("新对话")',
+]
+
 # Shown on the login wall when there is no signed-in account. GLM's web chat
 # requires login (WeChat QR by default), so these mean the user must sign in.
 LOGIN_KEYWORDS = ["扫码登录", "微信扫码", "登录后", "手机号登录", "验证码登录"]
-RATE_LIMIT_KEYWORDS = ["请求过于频繁", "操作太频繁", "网页速率限制"]
+# Matched against page text *outside the sidebar* — conversation titles there
+# (e.g. 《免费用户网页速率限制》) must not trigger a false rate-limit error.
+RATE_LIMIT_KEYWORDS = ["请求过于频繁", "操作太频繁"]
 
 # The chat request goes to /chatglm/backend-api/assistant/stream as SSE. This
 # hook tees every such stream's raw text into window.__freeapiSSE (the page
@@ -279,12 +288,27 @@ class GLMAdapter(ProviderAdapter):
 
     async def wait_for_input(self, page: Page, timeout_s: float) -> Any:
         deadline = time.monotonic() + timeout_s
+        clicked_new_chat = False
         while time.monotonic() < deadline:
             locator = await self._find_input(page)
             if locator is not None:
                 return locator
+            if not clicked_new_chat:
+                clicked_new_chat = await self._click_new_chat(page)
             await asyncio.sleep(0.3)
         raise AdapterError(JobState.SITE_CHANGED, "chat input did not appear")
+
+    async def _click_new_chat(self, page: Page) -> bool:
+        for selector in NEW_CHAT_SELECTORS:
+            try:
+                locator = page.locator(selector).first
+                if await locator.count() > 0 and await locator.is_visible():
+                    await locator.click()
+                    await asyncio.sleep(0.5)
+                    return True
+            except Exception:
+                continue
+        return False
 
     async def send_message(
         self,
@@ -458,7 +482,16 @@ class GLMAdapter(ProviderAdapter):
         return None
 
     async def _body_text(self, page: Page) -> str:
+        """Page text excluding the sidebar, whose conversation titles could
+        otherwise trip keyword checks."""
         try:
-            return await page.evaluate("() => document.body.innerText || ''")
+            return await page.evaluate(
+                """() => {
+                  const text = document.body ? document.body.innerText || '' : '';
+                  const aside = document.querySelector('aside');
+                  const asideText = aside ? aside.innerText || '' : '';
+                  return asideText ? text.replace(asideText, '') : text;
+                }"""
+            )
         except Exception:
             return ""
