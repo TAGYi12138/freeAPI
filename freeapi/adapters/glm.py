@@ -279,7 +279,11 @@ class GLMAdapter(ProviderAdapter):
     async def inspect_readiness(self, page: Page) -> str:
         if not await self.detect_page(page):
             return "site_changed"
+        # The home view has no chat input until 新对话 is clicked, so the
+        # button itself also counts as ready.
         if await self._find_input(page) is not None:
+            return "ready"
+        if await self._find_new_chat(page) is not None:
             return "ready"
         body_text = await self._body_text(page)
         if any(k in body_text for k in LOGIN_KEYWORDS):
@@ -298,17 +302,26 @@ class GLMAdapter(ProviderAdapter):
             await asyncio.sleep(0.3)
         raise AdapterError(JobState.SITE_CHANGED, "chat input did not appear")
 
-    async def _click_new_chat(self, page: Page) -> bool:
+    async def _find_new_chat(self, page: Page) -> Any:
         for selector in NEW_CHAT_SELECTORS:
             try:
                 locator = page.locator(selector).first
                 if await locator.count() > 0 and await locator.is_visible():
-                    await locator.click()
-                    await asyncio.sleep(0.5)
-                    return True
+                    return locator
             except Exception:
                 continue
-        return False
+        return None
+
+    async def _click_new_chat(self, page: Page) -> bool:
+        locator = await self._find_new_chat(page)
+        if locator is None:
+            return False
+        try:
+            await locator.click()
+        except Exception:
+            return False
+        await asyncio.sleep(0.5)
+        return True
 
     async def send_message(
         self,
@@ -318,6 +331,10 @@ class GLMAdapter(ProviderAdapter):
         images: list[str] | None = None,
         mode: str | None = None,
     ) -> None:
+        # The home view shows no chat input (and may show a lookalike search
+        # box) until 新对话 is clicked, so always start a fresh conversation
+        # before locating the input.
+        await self._click_new_chat(page)
         textarea = await self.wait_for_input(page, timeout_s=30.0)
         await page.evaluate(GLM_HOOK_JS)
         self._sse_baseline = await page.evaluate(_SSE_COUNT_JS)
