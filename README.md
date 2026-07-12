@@ -176,7 +176,8 @@ DeepSeek 是默认适配器（`freeapi serve` 即可），把同一套 OpenAI �
   「深度思考·深度」，思考过程在 `reasoning_content` 返回）、`enable_search`
   开关联网搜索，直接注入请求体 `meta_data` 的 `chat_mode` / `is_networking`；
   采样类参数（temperature 等）网页版不支持，会被忽略。
-- 暂不清理临时会话（侧边栏会留下每次请求的新对话）。
+- 请求结束后尽力删除临时会话（从 SSE 流取 conversation_id，页面内调用
+  `conversation/bulk_delete`），避免侧边栏被塞满。
 
 ### HTTP 接口
 

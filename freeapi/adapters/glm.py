@@ -77,6 +77,45 @@ NEW_CHAT_SELECTORS = [
 # Shown on the login wall when there is no signed-in account. GLM's web chat
 # requires login (WeChat QR by default), so these mean the user must sign in.
 LOGIN_KEYWORDS = ["扫码登录", "微信扫码", "登录后", "手机号登录", "验证码登录"]
+# In-page API used by the sidebar's own delete action. The site normally
+# adds signed headers (X-Sign / X-Nonce / ...) via its own request layer, so
+# this bare Bearer-token call is best-effort: a truthy return means the
+# server acknowledged the delete, anything else means it was rejected.
+_DELETE_CONVERSATION_JS = """
+async (payload) => {
+  let token = '';
+  try {
+    const m = document.cookie.match(/(?:^|;\\s*)chatglm_token=([^;]+)/);
+    if (m) token = decodeURIComponent(m[1]);
+  } catch (e) {}
+  if (!token) {
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i) || '';
+        if (!/token/i.test(key)) continue;
+        const value = (localStorage.getItem(key) || '').replace(/^"|"$/g, '');
+        if (value.split('.').length === 3) { token = value; break; }
+      }
+    } catch (e) {}
+  }
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers['Authorization'] = 'Bearer ' + token;
+  try {
+    const res = await fetch('/chatglm/mainchat-api/conversation/bulk_delete', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      credentials: 'include',
+    });
+    if (!res.ok) return false;
+    const data = await res.json();
+    return !!data && data.status === 0;
+  } catch (e) {
+    return false;
+  }
+}
+"""
+
 # Matched against page text *outside the sidebar* — conversation titles there
 # (e.g. 《免费用户网页速率限制》) must not trigger a false rate-limit error.
 RATE_LIMIT_KEYWORDS = ["请求过于频繁", "操作太频繁"]
@@ -247,6 +286,25 @@ def parse_sse_message(raw: str) -> tuple[str, str, bool]:
     reasoning = "".join(think[k] for k in think_order)
     answer = "".join(text[k] for k in text_order)
     return reasoning, answer, finished
+
+
+def extract_conversation_ids(raw: str) -> tuple[str, str]:
+    """Return ``(conversation_id, assistant_id)`` from a raw GLM SSE stream
+    (both appear on every ``data:`` snapshot), or empty strings."""
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line.startswith("data:"):
+            continue
+        payload = line[len("data:"):].strip()
+        if not payload:
+            continue
+        try:
+            obj = json.loads(payload)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and obj.get("conversation_id"):
+            return str(obj.get("conversation_id")), str(obj.get("assistant_id") or "")
+    return "", ""
 
 
 class GLMAdapter(ProviderAdapter):
@@ -470,6 +528,27 @@ class GLMAdapter(ProviderAdapter):
             refreshed = await self._read_sse(page)
             if refreshed is not None:
                 stream = refreshed
+
+    async def cleanup_conversation(self, page: Page) -> None:
+        """Best-effort deletion of the throwaway conversation a stateless
+        (fresh-tab) request created, so the sidebar does not fill up. The ids
+        are taken from the observed SSE stream and the delete goes through
+        the sidebar's own bulk_delete API from inside the page."""
+        stream = await self._read_sse(page)
+        if not stream:
+            return
+        conversation_id, assistant_id = extract_conversation_ids(
+            str(stream.get("raw", ""))
+        )
+        if not conversation_id:
+            return
+        payload: dict[str, Any] = {"conversation_ids": [conversation_id]}
+        if assistant_id:
+            payload["assistant_id"] = assistant_id
+        try:
+            await page.evaluate(_DELETE_CONVERSATION_JS, payload)
+        except Exception:  # noqa: BLE001
+            pass
 
     async def cancel_generation(self, page: Page) -> bool:
         for selector in STOP_SELECTORS:
