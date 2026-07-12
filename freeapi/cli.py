@@ -27,7 +27,7 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument(
         "--adapter",
         default="deepseek",
-        help="provider adapter to serve (deepseek / bailian)",
+        help="provider adapter to serve (deepseek / bailian / glm)",
     )
     serve.add_argument(
         "--profile",
@@ -49,7 +49,7 @@ def main(argv: list[str] | None = None) -> int:
     open_cmd.add_argument(
         "--adapter",
         default="deepseek",
-        help="provider adapter whose page to open (deepseek / bailian)",
+        help="provider adapter whose page to open (deepseek / bailian / glm)",
     )
     open_cmd.add_argument(
         "--profile",

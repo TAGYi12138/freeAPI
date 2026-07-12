@@ -164,6 +164,20 @@ DeepSeek 是默认适配器（`freeapi serve` 即可），把同一套 OpenAI �
   避免侧边栏被临时会话塞满。
 - 结构化输出、工具调用、流式与百炼适配器行为一致。
 
+### GLM 适配器
+
+`freeapi serve --adapter glm` 把同一套 OpenAI 兼容接口对接到智谱清言网页版
+（chatglm.cn）：
+
+- 需要登录（默认微信扫码）：首次使用先运行 `freeapi open --adapter glm`
+  在弹出的浏览器里登录一次，登录态保存在 `~/.freeapi/profiles/glm`。
+- 模型：`glm-5.2`（默认，快速模式）；`glm` / `chatglm` 是它的别名。
+- 参数（extra_body）：`enable_thinking` 开启深度思考（对应页面
+  「深度思考·深度」，思考过程在 `reasoning_content` 返回）、`enable_search`
+  开关联网搜索，直接注入请求体 `meta_data` 的 `chat_mode` / `is_networking`；
+  采样类参数（temperature 等）网页版不支持，会被忽略。
+- 暂不清理临时会话（侧边栏会留下每次请求的新对话）。
+
 ### HTTP 接口
 
 | 方法 | 路径 | 用途 |
