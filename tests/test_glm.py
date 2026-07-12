@@ -1,6 +1,10 @@
 import pytest
 
-from freeapi.adapters.glm import GLMAdapter, parse_sse_message
+from freeapi.adapters.glm import (
+    GLMAdapter,
+    extract_conversation_ids,
+    parse_sse_message,
+)
 
 
 def sse(*lines: str) -> str:
@@ -64,6 +68,16 @@ def test_parse_ignores_tool_parts_and_garbage() -> None:
     assert reasoning == ""
     assert answer == "结果"
     assert finished
+
+
+def test_extract_conversation_ids() -> None:
+    raw = sse(
+        "not-json",
+        '{"conversation_id":"6a53","assistant_id":"6594","parts":[],'
+        '"status":"init"}',
+    )
+    assert extract_conversation_ids(raw) == ("6a53", "6594")
+    assert extract_conversation_ids(sse('{"parts":[]}')) == ("", "")
 
 
 def test_build_options_default_fast() -> None:
