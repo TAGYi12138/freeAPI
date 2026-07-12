@@ -24,6 +24,7 @@ def main(argv: list[str] | None = None) -> int:
 
     serve = sub.add_parser("serve", help="start the local gateway")
     serve.add_argument("--port", type=int, default=DEFAULT_PORT)
+    serve.add_argument("--host", default=DEFAULT_HOST, help="host to bind to (default: 127.0.0.1)")
     serve.add_argument(
         "--adapter",
         default="all",
@@ -115,7 +116,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "serve":
         return _serve(
-            args.port, args.profile, headless=args.headless, adapter=args.adapter
+            args.port, args.profile, headless=args.headless, adapter=args.adapter, host=args.host
         )
     if args.command == "open":
         return asyncio.run(_open(args.profile, args.adapter))
@@ -138,6 +139,7 @@ def _serve(
     profile: Path | None,
     headless: bool = False,
     adapter: str = "all",
+    host: str = DEFAULT_HOST,
 ) -> int:
     import uvicorn
 
@@ -160,16 +162,17 @@ def _serve(
         print("--profile 只能配合单个适配器使用")
         return 1
     load_or_create_token()
-    print(f"访问令牌可通过 `freeapi token` 查看；服务只监听 {DEFAULT_HOST}。")
+    print(f"访问令牌可通过 `freeapi token` 查看；服务监听 {host}。")
     print(f"服务适配器：{', '.join(adapter_ids)}（按模型名自动路由）")
     settings = Settings(
+        host=host,
         port=port,
         profile_dir=profile or profile_dir_for(adapter_ids[0]),
         headless=headless,
         adapter=adapter_ids[0],
         adapters=adapter_ids,
     )
-    uvicorn.run(create_app(settings), host=DEFAULT_HOST, port=port, log_level="info")
+    uvicorn.run(create_app(settings), host=host, port=port, log_level="info")
     return 0
 
 

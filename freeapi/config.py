@@ -5,7 +5,7 @@ import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 
-DEFAULT_HOST = "127.0.0.1"
+DEFAULT_HOST = "0.0.0.0"  # 允许外部访问（包括Docker容器）
 DEFAULT_PORT = 8765
 
 APP_DIR = Path(os.environ.get("FREEAPI_HOME", Path.home() / ".freeapi"))
