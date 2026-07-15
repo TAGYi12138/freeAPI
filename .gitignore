@@ -5,6 +5,7 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .freeapi/
+scripts/*_capture.jsonl
 playwright-report/
 test-results/
 .DS_Store
