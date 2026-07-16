@@ -95,6 +95,65 @@ HOOK_JS = r"""
     try { h.forEach((v, k) => { o[k] = v; }); } catch (e) {}
     return o;
   };
+  const BODYLESS = { GET: 1, HEAD: 1 };
+  // Summarise a multipart/binary body without recording attachment bytes or
+  // sensitive values: keep only field names, types and sizes.
+  const describeFormData = (fd) => {
+    const fields = [];
+    try {
+      fd.forEach((v, k) => {
+        if (typeof v === 'string') {
+          fields.push({ name: k, type: 'text', size: v.length });
+        } else {
+          fields.push({
+            name: k,
+            type: (v && v.type) || 'file',
+            size: (v && v.size) || 0,
+            filename: (v && v.name) || null,
+          });
+        }
+      });
+    } catch (e) {}
+    return { __capBody: 'FormData', fields };
+  };
+  // Fill rec.reqBody following the priority order documented in the adapter
+  // guide. String / URLSearchParams are read synchronously; a Request body is
+  // read from a clone() so the real request is never consumed. Capture must
+  // never throw into the page's own request path.
+  const captureBody = (rec, init, input, method) => {
+    try {
+      const body = init && init.body;
+      if (typeof body === 'string') {
+        rec.reqBody = body.slice(0, CAP);
+        return;
+      }
+      if (body && typeof URLSearchParams !== 'undefined'
+          && body instanceof URLSearchParams) {
+        rec.reqBody = body.toString().slice(0, CAP);
+        return;
+      }
+      if (body && typeof FormData !== 'undefined' && body instanceof FormData) {
+        rec.reqBody = JSON.stringify(describeFormData(body)).slice(0, CAP);
+        return;
+      }
+      if (body && typeof Blob !== 'undefined' && body instanceof Blob) {
+        rec.reqBody = JSON.stringify({
+          __capBody: 'Blob',
+          type: body.type || null,
+          size: body.size || 0,
+        }).slice(0, CAP);
+        return;
+      }
+      if (typeof Request !== 'undefined' && input instanceof Request
+          && !BODYLESS[(method || 'GET').toUpperCase()]) {
+        input.clone().text().then((text) => {
+          if (typeof text === 'string' && text.length) {
+            rec.reqBody = text.slice(0, CAP);
+          }
+        }).catch(() => {});
+      }
+    } catch (e) {}
+  };
   const newRec = (kind, method, url, reqHeaders, reqBody) => {
     const rec = {
       id: ++store.seq,
@@ -124,8 +183,8 @@ HOOK_JS = r"""
         const h = (init && init.headers) || (input && input.headers);
         if (h) reqHeaders = headerObj(new Headers(h));
       } catch (e) {}
-      const reqBody = init && typeof init.body === 'string' ? init.body : null;
-      const rec = newRec('fetch', method, url, reqHeaders, reqBody);
+      const rec = newRec('fetch', method, url, reqHeaders, null);
+      captureBody(rec, init, input, method);
       let res;
       try {
         res = await origFetch.apply(this, arguments);
@@ -186,8 +245,9 @@ HOOK_JS = r"""
         this.__capMethod || 'GET',
         url,
         this.__capHeaders || null,
-        typeof body === 'string' ? body : null
+        null
       );
+      captureBody(rec, { body }, null, this.__capMethod);
       const grab = () => {
         try {
           const t = this.responseText || '';
