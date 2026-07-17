@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.4
+
+- Fixed MiniMax empty replies caused by request-body rewriting invalidating request signatures; requests are now left untouched and use the UI-selected model (default MiniMax-M3), with UI model switching pending.
+
 ## 0.3.3
 
 - Added per-provider browser login buttons for non-Devin adapters in the bundled console.
