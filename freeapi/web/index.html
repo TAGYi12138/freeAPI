@@ -55,13 +55,13 @@
             <label class="check"><input id="streamToggle" type="checkbox" checked> 流式输出</label>
             <label class="check"><input id="thinkingToggle" type="checkbox"> 显示思考</label>
             <label class="check"><input id="jsonToggle" type="checkbox"> JSON 结构化输出</label>
-            <label>图片<input id="imageInput" type="file" accept="image/*" multiple></label>
+            <label>图片<input id="imageInput" type="file" accept="image/*" multiple><small class="field-hint">也可在下方输入框直接 Ctrl+V 粘贴图片；点击缩略图可移除</small></label>
             <div id="imagePreview" class="image-preview"></div>
           </div>
         </aside>
         <article class="chat panel">
           <div id="messages" class="messages"><div class="empty"><b>开始测试</b><span>选择模型并发送一条消息。请求会创建临时网页会话并在完成后清理。</span></div></div>
-          <div class="composer"><textarea id="promptInput" rows="2" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea><button class="primary" id="sendButton">发送</button></div>
+          <div class="composer"><textarea id="promptInput" rows="2" placeholder="输入消息，Enter 发送，Shift+Enter 换行，可直接粘贴图片"></textarea><button class="primary" id="sendButton">发送</button></div>
           <div id="requestMeta" class="request-meta"></div>
         </article>
       </div>

@@ -60,6 +60,9 @@
 .api-copy { padding: 6px 10px; font-size: 12px; white-space: nowrap; }
 code { font-family: var(--mono); font-size: 12px; background: var(--surface3); padding: 1px 5px; border-radius: 4px; }
 .api-code code, .api-inline code { background: none; padding: 0; }
+.image-preview img { cursor: pointer; transition: opacity .15s; }
+.image-preview img:hover { opacity: .6; }
+.field-hint { display: block; margin-top: 5px; color: var(--dim); font-size: 11px; line-height: 1.4; }
 .empty.compact { min-height: 220px; }
 .compat-plan-list { display: flex; flex-direction: column; gap: 8px; }
 .compat-plan-item { padding: 9px 11px; background: var(--surface2); border: 1px solid var(--border); border-radius: 7px; display: flex; justify-content: space-between; }

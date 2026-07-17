@@ -590,7 +590,17 @@ async function filesToDataUrls(files) {
 
 function renderImages() {
   const preview = $("imagePreview"); preview.replaceChildren();
-  state.images.forEach((image) => { const img = document.createElement("img"); img.src = image.url; img.title = image.name; preview.append(img); });
+  state.images.forEach((image, index) => { const img = document.createElement("img"); img.src = image.url; img.title = `${image.name}（点击移除）`; img.addEventListener("click", () => { state.images.splice(index, 1); renderImages(); }); preview.append(img); });
+}
+
+async function addImages(files) {
+  const incoming = [...files].filter((file) => file && file.type.startsWith("image/"));
+  if (!incoming.length) return 0;
+  const room = Math.max(0, 8 - state.images.length);
+  if (!room) { toast("最多添加 8 张图片", true); return 0; }
+  const added = await filesToDataUrls(incoming.slice(0, room));
+  state.images.push(...added); renderImages();
+  return added.length;
 }
 
 async function sendChat() {
@@ -981,9 +991,15 @@ $("modelSelect").addEventListener("change", updateAccountVisibility);
 $("sendButton").addEventListener("click", sendChat);
 $("clearChat").addEventListener("click", clearChat);
 $("promptInput").addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendChat(); } });
-$("imageInput").addEventListener("change", async (event) => { try { state.images = await filesToDataUrls(event.target.files); renderImages(); } catch { toast("读取图片失败", true); } });
+$("imageInput").addEventListener("change", async (event) => { try { await addImages(event.target.files); event.target.value = ""; } catch { toast("读取图片失败", true); } });
+$("promptInput").addEventListener("paste", async (event) => {
+  const files = [...(event.clipboardData?.items || [])].filter((item) => item.kind === "file" && item.type.startsWith("image/")).map((item) => item.getAsFile()).filter(Boolean);
+  if (!files.length) return;
+  event.preventDefault();
+  try { const n = await addImages(files); if (n) toast(`已添加 ${n} 张图片`); } catch { toast("读取图片失败", true); }
+});
 
 const initialPage = location.hash.slice(1);
-if (["playground", "accounts", "models", "requests", "exceptions", "logs", "stats", "compat", "keys", "routing", "system"].includes(initialPage)) showPage(initialPage);
+if (["playground", "accounts", "models", "requests", "exceptions", "logs", "stats", "compat", "keys", "apiusage", "routing", "system"].includes(initialPage)) showPage(initialPage);
 Promise.all([loadModels(), loadAccounts(false), loadOverview()]);
 setInterval(() => { if (!document.hidden) loadOverview(); }, 30000);
