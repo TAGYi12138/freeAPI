@@ -45,10 +45,10 @@ freeapi serve --adapter deepseek,glm,devin  # 逗号分隔挂多个
 freeapi serve --adapter devin --model devin-lite  # 默认使用 Devin Lite
 ```
 
-> 默认 `--adapter all`：一个网关同时服务 deepseek / glm / devin / bailian，
-> `/v1/chat/completions` 按请求的 `model` 自动路由到对应适配器
-> （如 `deepseek-v4-flash` → DeepSeek，`glm-5.2` → GLM，其余 id 兜底走
-> Bailian），`/v1/models` 返回全部可用模型。各适配器的浏览器按需启动，
+> 默认 `--adapter all`：一个网关同时服务 deepseek / glm / devin / minimax /
+> bailian，`/v1/chat/completions` 按请求的 `model` 自动路由到对应适配器
+> （如 `deepseek-v4-flash` → DeepSeek，`glm-5.2` → GLM，`MiniMax-M3` →
+> MiniMax，其余 id 兜底走 Bailian），`/v1/models` 返回全部可用模型。各适配器的浏览器按需启动，
 > 用不到的提供方不会打开浏览器。默认无头运行，首次使用请先对需要登录的
 > 提供方运行 `freeapi open --adapter <名字>` 完成登录。
 
@@ -357,6 +357,24 @@ OpenAI SDK 和 LangChain 的隐式重试。可通过 `--delay`、`--retries` 和
   采样类参数（temperature 等）网页版不支持，会被忽略。
 - 请求结束后尽力删除临时会话（从 SSE 流取 conversation_id，页面内调用
   `conversation/bulk_delete`），避免侧边栏被塞满。
+
+### MiniMax 适配器（非官方）
+
+`freeapi serve --adapter minimax` 把同一套 OpenAI 兼容接口对接到 MiniMax
+网页版（agent.minimaxi.com）：
+
+- 需要登录：首次使用先运行 `freeapi open --adapter minimax` 在弹出的浏览器里
+  登录一次，登录态保存在 `~/.freeapi/profiles/minimax`。
+- 模型：`MiniMax-M3`（默认，上下文 400k，可切深度思考）、`MiniMax-M2.7`、
+  `MiniMax-M2.7-highspeed`（后两者强制开启思考）；`minimax` / 空 id 是 M3 的
+  别名。
+- 参数（extra_body）：`enable_thinking` 仅对 `MiniMax-M3` 生效，开启后走
+  `thinking` variant，思考过程在 `reasoning_content` 返回；M2.7 系列思考由
+  服务端强制开启。采样类参数（temperature 等）网页版不支持，会被忽略。
+- 适配器复用网页自身登录态：改写请求体里的模型字段、监听消息 SSE 流；停止生成
+  调用同源 `session/{id}/abort`，请求结束后尽力删除临时会话
+  （`DELETE session/{id}`），避免侧边栏被塞满。图片走网页自带的上传流程。
+- 这是依赖私有网页协议的实验性适配器，页面协议变化后可能失效。
 
 ### HTTP 接口
 
