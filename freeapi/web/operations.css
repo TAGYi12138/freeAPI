@@ -60,6 +60,23 @@
 .api-copy { padding: 6px 10px; font-size: 12px; white-space: nowrap; }
 code { font-family: var(--mono); font-size: 12px; background: var(--surface3); padding: 1px 5px; border-radius: 4px; }
 .api-code code, .api-inline code { background: none; padding: 0; }
+.bubble .md { white-space: normal; }
+.md > *:first-child { margin-top: 0; }
+.md > *:last-child { margin-bottom: 0; }
+.md p { margin: 8px 0; white-space: pre-wrap; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 14px 0 8px; line-height: 1.3; }
+.md h1 { font-size: 1.4em; } .md h2 { font-size: 1.25em; } .md h3 { font-size: 1.12em; }
+.md h4, .md h5, .md h6 { font-size: 1em; }
+.md ul, .md ol { margin: 8px 0; padding-left: 22px; }
+.md li { margin: 3px 0; }
+.md code { font-family: var(--mono); font-size: .9em; background: var(--surface3); padding: 1px 5px; border-radius: 4px; }
+.md pre { margin: 10px 0; padding: 12px; background: #09090b; border: 1px solid var(--border); border-radius: 8px; overflow-x: auto; }
+.md pre code { background: none; padding: 0; font-size: 12px; white-space: pre; }
+.md blockquote { margin: 10px 0; padding: 4px 12px; border-left: 3px solid var(--accent); color: var(--muted); }
+.md a { color: var(--accent2); }
+.md hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
+.md table { border-collapse: collapse; margin: 10px 0; }
+.md th, .md td { border: 1px solid var(--border); padding: 5px 9px; }
 .image-preview img { cursor: pointer; transition: opacity .15s; }
 .image-preview img:hover { opacity: .6; }
 .field-hint { display: block; margin-top: 5px; color: var(--dim); font-size: 11px; line-height: 1.4; }
