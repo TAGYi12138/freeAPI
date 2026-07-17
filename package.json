@@ -1,11 +1,11 @@
 {
   "name": "freeapi",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Local, user-controlled browser automation gateway experiments.",
   "type": "module",
   "engines": {
-    "node": ">=24 <25"
+    "node": ">=22 <25"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

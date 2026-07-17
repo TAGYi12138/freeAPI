@@ -41,10 +41,11 @@ playwright install chromium
 freeapi serve                       # 默认同时挂全部适配器，按模型名自动路由
 freeapi serve --no-headless         # 显示浏览器窗口（首次登录或排查问题时用）
 freeapi serve --adapter glm         # 只挂单个适配器
-freeapi serve --adapter deepseek,glm  # 逗号分隔挂多个
+freeapi serve --adapter deepseek,glm,devin  # 逗号分隔挂多个
+freeapi serve --adapter devin --model devin-lite  # 默认使用 Devin Lite
 ```
 
-> 默认 `--adapter all`：一个网关同时服务 deepseek / glm / bailian，
+> 默认 `--adapter all`：一个网关同时服务 deepseek / glm / devin / bailian，
 > `/v1/chat/completions` 按请求的 `model` 自动路由到对应适配器
 > （如 `deepseek-v4-flash` → DeepSeek，`glm-5.2` → GLM，其余 id 兜底走
 > Bailian），`/v1/models` 返回全部可用模型。各适配器的浏览器按需启动，
@@ -70,17 +71,30 @@ freeapi chat --no-think # 隐藏思考过程
 查看本地访问令牌：`freeapi token`（令牌保存在 `~/.freeapi/token`）。
 如需手动打开页面查看：`freeapi open`。
 
-### 网页对话界面
+### 本地管理控制台
 
-`serve` 启动后，用浏览器打开网关根地址即可使用内置的轻量对话界面：
+`serve` 启动后，用浏览器打开网关根地址即可使用内置控制台：
 
 ```
 http://127.0.0.1:8765/
 ```
 
-界面支持选择模型、开关「深度思考」与流式输出，会把当前对话历史完整发送到
-一个临时会话（回答后自动清理）。页面由网关自身返回并内联本地令牌，仅接受
-同源请求，其它站点无法读取令牌或调用接口。
+控制台包含服务总览、统计分析、Playground、Devin 账号池、模型能力矩阵、请求
+时间线、异常监测、实时日志、手动兼容性测试、API Key、模型路由和系统信息页面。
+Playground 支持指定模型/Devin 账号、流式输出、思考内容、图片和 JSON 结构化
+输出，会把当前对话历史完整发送到一个临时会话（回答后自动清理）。账号池页面
+可以刷新账户额度、打开对应的可视浏览器，并持久化调度策略和额度监控设置。
+
+管理员令牌由 `freeapi token` 管理，仅用于本地控制台和管理接口。控制台可以创建
+独立调用 API Key；数据库只保存 Key 的 SHA-256 摘要，明文仅在创建成功时显示一次。
+调用 Key 可限制允许模型、并发数、每分钟请求数、每日请求数（UTC）和有效期，
+支持编辑、轮换、立即停用或删除，并提供最近 30 天逐模型调用趋势。轮换成功后
+旧 Key 立即失效，新明文仍然只显示一次。OpenAI SDK 的
+`api_key` 参数可直接使用该调用 Key；管理员令牌仍向后兼容 `/v1/models` 和
+`/v1/chat/completions`。
+
+页面由网关自身返回并内联本地令牌，仅接受同源请求；请求任务页面只展示状态、
+耗时和错误等非敏感元数据，不保存提示词、回复、Cookie 或 Token。
 
 ### OpenAI 兼容接口
 
@@ -104,9 +118,14 @@ curl http://127.0.0.1:8765/v1/chat/completions \
 
 支持工具调用（function calling）：请求带 `tools`（`tool_choice:"none"` 可禁用），
 模型决定调用时返回标准 `message.tool_calls` + `finish_reason:"tool_calls"`；
-客户端执行工具后按 OpenAI 惯例把 `role:"tool"` 消息发回即可继续。同样是
-提示注入 + 回复解析实现，无并行调用保证。流式模式下思考照常流式返回，
+客户端执行工具后按 OpenAI 惯例把 `role:"tool"` 消息发回即可继续。内部为每次
+请求生成随机工具边界，只接受边界内通过工具名白名单和 JSON Schema 校验的 JSON；
+边界外文字不会被执行。强制调用格式错误时会纠正重试一次，仍失败则返回
+`tool_protocol_error`。这是提示注入 + 严格回复解析实现，无并行调用保证。
+流式模式下思考照常流式返回，
 但答案通道会先缓冲、回复结束时才判定是工具调用还是普通回答再一次性下发。
+`tool_choice:"required"` 或指定函数名时，会在提示中明确强制调用；由于底层网页
+模型没有原生 function calling，模型极端情况下仍可能不遵循该约束。
 
 支持模型选择：`model` 字段映射到体验中心 URL 的 `modelId`。`"bailian"`
 是默认模型（`qwen3.7-max`）的别名；也可以直接填任意页面支持的 modelId
@@ -166,6 +185,128 @@ DeepSeek 是默认适配器（`freeapi serve` 即可），把同一套 OpenAI �
   避免侧边栏被临时会话塞满。
 - 结构化输出、工具调用、流式与百炼适配器行为一致。
 
+### Devin 适配器（非官方）
+
+`freeapi serve --adapter devin` 将同一套 OpenAI 兼容接口对接到已登录的
+Devin 网页（app.devin.ai）：
+
+- 首次使用先运行 `freeapi open --adapter devin`，在打开的浏览器中登录；
+  登录态仅保存在 `~/.freeapi/profiles/devin`，不要提交、上传或共享该目录。
+- 模型名支持 `devin`（默认，等同 Normal）、`devin-lite`、`devin-normal`、
+  `devin-ultra`、`devin-swe-1.7`、`devin-swe-1.7-lightning`、
+  `devin-gpt-5.6` 和 `devin-fusion`。网页返回的 `devin_thoughts` 会映射到
+  OpenAI 扩展字段 `reasoning_content`。其中 Ultra 显著更昂贵，Fusion 会同时使用
+  多个模型；预览模型的可用性由 Devin 账户和网页功能开关决定。
+- 适配器复用网页自身登录态，直接调用同源会话接口并监听实时 WebSocket；不会把
+  Authorization、Cookie 或 WebSocket token 写入 freeAPI 数据库。
+- 每个 OpenAI 请求创建独立临时会话，回复完成后尽力归档；取消请求会发送
+  `pause`。图片输入会先上传到 Devin 的附件接口；暂不支持仓库选择。
+- 这是依赖私有网页协议的实验性适配器，页面协议变化后可能失效。请求仍会消耗
+  你的 Devin 账户额度，并不等于免费或官方 API；请遵守账户方案和服务条款。
+
+```bash
+freeapi open --adapter devin
+freeapi serve --adapter devin --no-headless
+
+# 设置请求未填写 model 时使用的默认 Devin 模型
+freeapi serve --adapter devin --model devin-lite --no-headless
+
+curl http://127.0.0.1:8765/v1/chat/completions \
+  -H "Authorization: Bearer $(freeapi token)" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"devin","messages":[{"role":"user","content":"你好"}],"stream":true}'
+
+# 查询 Devin 当前方案、按需余额、日/周配额和 ACU 上限
+curl http://127.0.0.1:8765/v1/providers/devin/usage \
+  -H "Authorization: Bearer $(freeapi token)"
+
+# 图片输入使用标准 OpenAI image_url 内容块，支持 data: 和 http(s) URL
+curl http://127.0.0.1:8765/v1/chat/completions \
+  -H "Authorization: Bearer $(freeapi token)" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"devin-normal","messages":[{"role":"user","content":[{"type":"text","text":"描述图片"},{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}]}]}'
+```
+
+#### Devin 账号池
+
+每个账号别名使用独立 Chromium profile；网页 Bearer、Cookie 和组织信息不会暴露给
+API 调用方。先逐个登录，再启动账号池：
+
+```bash
+freeapi open --adapter devin --account main
+freeapi open --adapter devin --account backup
+
+freeapi serve --adapter devin \
+  --devin-accounts main,backup \
+  --devin-pool-strategy highest-balance
+```
+
+请求可用 `X-FreeAPI-Account` 固定账号；未指定时使用启动参数选择的策略：
+`manual`、`round-robin`、`highest-balance` 或 `smart`。逻辑会话以及一次 OpenAI 请求的内部
+重试会始终绑定原账号，不会在生成过程中跨账号迁移。
+`highest-balance` 会缓存额度，并在该账号完成一次生成或发生限额错误后使缓存失效；
+下一次请求会重新比较余额。它不会对已经开始或失败的生成自动跨账号重发。
+
+自动策略会跳过控制台中手动停用、仍在冷却期或低于余额阈值的账号。限速、登录失效、页面异常、
+超时等失败会让对应账号进入退避冷却；连续失败最多放大到基础冷却时间的三倍。
+手动指定账号可以绕过冷却，但不能使用已停用或低余额账号。调度策略、余额阈值、
+额度检查周期以及账号健康状态保存在 SQLite，服务重启后自动恢复。额度检查最短间隔
+为 60 秒，设置为 `0` 可关闭；每次成功读取都会写入不含凭据的余额历史样本。
+控制台可以在线添加、停止或移除 Devin 账号。移除会停止对应 Worker 和浏览器，但
+不会删除 Chromium Profile 或登录数据；使用启动参数明确声明的账号会在下次启动时
+重新加入账号池。
+
+`smart` 会先排除停用、冷却、无法读取额度或余额为零的账号，再综合剩余额度、
+当前队列、连续失败次数、浏览器是否已启动和最近使用时间评分。评分只决定下一次
+请求使用哪个账号，不会迁移或重复提交已经开始的请求。
+
+```bash
+curl http://127.0.0.1:8765/v1/chat/completions \
+  -H "Authorization: Bearer $(freeapi token)" \
+  -H "X-FreeAPI-Account: backup" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"devin-lite","messages":[{"role":"user","content":"你好"}]}'
+
+# 列出池成员；额度接口不指定账号时返回全部账号
+curl http://127.0.0.1:8765/v1/providers/devin/accounts \
+  -H "Authorization: Bearer $(freeapi token)"
+curl http://127.0.0.1:8765/v1/providers/devin/usage \
+  -H "Authorization: Bearer $(freeapi token)"
+```
+
+综合兼容性测试脚本位于 `scripts/compat_test.py`，覆盖逐模型非流式与 SSE 流式、
+`json_object` / `json_schema` 结构化输出、两轮工具调用，以及 LangChain 的
+`ChatOpenAI.invoke`、流式输出和 LCEL：
+
+```bash
+pip install -e ".[compat]"
+
+# 默认只测试 Lite + Normal；结构化、工具、LangChain 使用 Lite
+python scripts/compat_test.py --plan-only
+python scripts/compat_test.py
+
+# 只复测工具调用（2 个会话）
+python scripts/compat_test.py --skip-basic --skip-structured --skip-langchain
+
+# 只复测 LangChain（3 个会话）
+python scripts/compat_test.py --skip-basic --skip-structured --skip-tools
+
+# 指定模型并生成 JSON 报告
+python scripts/compat_test.py \
+  --models devin-lite devin-swe-1.7-lightning devin-gpt-5.6 \
+  --report compat-report.json
+
+# 全模型，包括高成本的 Ultra 和 Fusion
+python scripts/compat_test.py --all-models --allow-expensive
+```
+
+每个测试都会创建真实 Devin 会话并消耗账户额度。脚本默认在测试间等待
+10–11 秒；遇到容量排队、429 或超时只进行 1 次明确可见的退避重试，同时关闭
+OpenAI SDK 和 LangChain 的隐式重试。可通过 `--delay`、`--retries` 和
+`--retry-backoff` 调整，使用 `--retries 0` 可完全禁用重试。为避免误操作，Ultra/Fusion
+没有 `--allow-expensive` 时会被脚本拒绝；结构化、工具和 LangChain 测试不会对
+每个模型重复执行，可通过 `--feature-model` 指定承载这些功能测试的模型。
+
 ### GLM 适配器
 
 `freeapi serve --adapter glm` 把同一套 OpenAI 兼容接口对接到智谱清言网页版
@@ -186,7 +327,17 @@ DeepSeek 是默认适配器（`freeapi serve` 即可），把同一套 OpenAI �
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
 | `GET` | `/health` | 进程健康状态 |
+| `GET` | `/health/ready` | SQLite 与 Worker 就绪检查（失败返回 503） |
 | `GET` | `/v1/browser/status` | 浏览器和页面就绪状态 |
+| `GET` | `/v1/dashboard/overview` | 控制台聚合状态和请求统计 |
+| `GET` | `/v1/requests` | 最近请求的非敏感元数据 |
+| `GET` | `/v1/requests/export` | 按筛选条件导出 CSV 或 JSON |
+| `GET` | `/v1/requests/{job_id}` | 单个请求的状态、耗时和错误元数据 |
+| `POST` | `/v1/requests/{job_id}/retry` | 重试仍保留在内存中的历史请求 |
+| `GET` | `/v1/stats` | 按小时请求量、成功率和 p50/p95 延迟 |
+| `GET` | `/v1/logs` | 查询内存运行日志 |
+| `GET` | `/v1/logs/stream` | 订阅实时运行日志 SSE |
+| `GET` | `/v1/logs/history` | 查询脱敏后持久化的 freeapi 日志 |
 | `POST` | `/v1/sessions` | 创建逻辑会话 |
 | `GET` | `/v1/sessions/{id}` | 查询会话状态 |
 | `POST` | `/v1/sessions/{id}/messages` | 提交消息（支持 `idempotency_key`） |
@@ -194,9 +345,34 @@ DeepSeek 是默认适配器（`freeapi serve` 即可），把同一套 OpenAI �
 | `GET` | `/v1/jobs/{id}/events` | 订阅 SSE 事件 |
 | `POST` | `/v1/jobs/{id}/cancel` | 取消排队或生成中任务 |
 | `GET` | `/v1/models` | OpenAI 兼容：模型列表 |
+| `GET` | `/v1/model-capabilities` | 模型提供方和网关兼容能力 |
 | `POST` | `/v1/chat/completions` | OpenAI 兼容：对话补全（支持 `stream`） |
+| `GET` | `/v1/providers/devin/usage` | Devin 当前方案、余额、配额与 ACU 上限 |
+| `GET` | `/v1/providers/devin/usage/history` | 查询账号余额历史样本 |
+| `GET` | `/v1/providers/devin/accounts` | Devin 账号池成员与运行状态 |
+| `POST` | `/v1/providers/devin/accounts` | 在线添加独立 Profile 的 Devin 账号 |
+| `DELETE` | `/v1/providers/devin/accounts/{account}` | 移除账号但保留 Profile 数据 |
+| `POST` | `/v1/providers/devin/accounts/{account}/stop` | 安全停止空闲账号浏览器 |
+| `GET/PUT` | `/v1/providers/devin/pool/config` | 持久化账号池策略、余额阈值和检查周期 |
+| `POST` | `/v1/providers/devin/accounts/{account}/open` | 打开账号的可视浏览器 |
+| `PATCH` | `/v1/providers/devin/accounts/{account}` | 启停账号或解除冷却 |
+| `GET/POST` | `/v1/admin/api-keys` | 查看或创建调用 API Key |
+| `GET` | `/v1/admin/api-key-usage` | API Key 按天、模型统计 |
+| `PATCH/DELETE` | `/v1/admin/api-keys/{id}` | 启停或删除调用 API Key |
+| `POST` | `/v1/admin/api-keys/{id}/rotate` | 轮换调用 Key 并使旧值失效 |
+| `GET` | `/v1/alerts` | 查询额度、登录、限速和监控告警 |
+| `POST` | `/v1/alerts/{id}/acknowledge` | 确认活动告警 |
+| `GET/PUT` | `/v1/admin/model-routing` | 配置默认模型、别名和解析回退 |
+| `GET` | `/v1/admin/system` | 查询版本、运行时间和本地存储信息 |
+| `GET` | `/v1/admin/backup` | 在线生成一致的 SQLite 数据库备份 |
+| `POST` | `/v1/admin/restore` | 验证并恢复 SQLite 备份，完成后需重启 |
+| `GET/PUT` | `/v1/admin/log-config` | 设置脱敏日志持久化和保留天数 |
 
-除 `/health` 外均要求 `Authorization: Bearer <token>`。
+除 `/health` 外均要求 `Authorization: Bearer <token>`。管理接口只接受管理员令牌；
+`/v1/models`、`/v1/model-capabilities` 和 `/v1/chat/completions` 同时接受启用中的调用
+API Key。模型回退仅用于路由解析失败，不会对已经提交给网页上游的失败生成自动重发。
+持久化日志仅接收 `freeapi.*` logger，并在写入前遮盖 Bearer、Cookie、Token、Secret、
+调用 API Key、URL 查询凭据和图片 data URL；默认保留 7 天，可关闭或设置 1–90 天。
 
 默认 profile 位于 `~/.freeapi/profiles/bailian`。不得将该目录提交、上传或共享。
 
@@ -205,9 +381,26 @@ DeepSeek 是默认适配器（`freeapi serve` 即可），把同一套 OpenAI �
 ```bash
 pytest
 python -m compileall freeapi
+python scripts/e2e_console.py
 ```
 
 旧的 TypeScript PoC 检查：`npm run typecheck && npm run build`。
+
+### Windows 安装与升级
+
+```powershell
+# 首次安装 Conda 环境、Python 依赖和 Chromium
+powershell -ExecutionPolicy Bypass -File scripts\install_windows.ps1
+
+# 启动；首次登录或排障时追加 -VisibleBrowser
+powershell -ExecutionPolicy Bypass -File scripts\start_windows.ps1 -VisibleBrowser
+
+# 升级依赖、执行迁移前检查和完整 pytest
+powershell -ExecutionPolicy Bypass -File scripts\upgrade_windows.ps1
+```
+
+升级及回滚注意事项见 `docs/upgrade-guide.md`，版本变化见 `CHANGELOG.md`。SQLite
+迁移在服务启动时自动执行，当前迁移版本可在系统信息页面查看。
 
 ## 安全与合规边界
 

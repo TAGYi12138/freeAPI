@@ -8,4 +8,5 @@ __pycache__/
 scripts/*_capture.jsonl
 playwright-report/
 test-results/
+compat-report.json
 .DS_Store

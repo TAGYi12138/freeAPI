@@ -1,6 +1,7 @@
 from freeapi.openai_compat import (
     DEFAULT_BAILIAN_MODEL_ID,
     build_model_param,
+    build_tool_protocol,
     build_prompt,
     chunk,
     completion,
@@ -167,6 +168,17 @@ def test_tools_instruction_renders_functions() -> None:
     assert "get_weather" in instruction
     assert "tool_calls" in instruction
 
+    forced = tools_instruction(
+        [
+            {
+                "type": "function",
+                "function": {"name": "get_weather", "parameters": {}},
+            }
+        ],
+        {"type": "function", "function": {"name": "get_weather"}},
+    )
+    assert "必须调用工具 get_weather" in forced
+
 
 def test_parse_tool_calls_wrapped_and_bare() -> None:
     wrapped = parse_tool_calls(
@@ -211,6 +223,57 @@ def test_parse_tool_calls_rejects_plain_replies() -> None:
     assert parse_tool_calls('{"answer": 42}') is None
     assert parse_tool_calls('[{"name": "张三", "age": 3}]') is None
     assert parse_tool_calls("[1, 2, 3]") is None
+
+
+def test_nonce_tool_protocol_requires_envelope_and_valid_schema() -> None:
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "get_weather",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"city": {"type": "string"}},
+                    "required": ["city"],
+                    "additionalProperties": False,
+                },
+            },
+        }
+    ]
+    protocol = build_tool_protocol(
+        tools,
+        {"type": "function", "function": {"name": "get_weather"}},
+        nonce="abc123",
+    )
+    assert protocol is not None
+    payload = (
+        f"ignored outside text{protocol.start_marker}"
+        '{"tool_calls":[{"name":"get_weather","arguments":{"city":"上海"}}]}'
+        f"{protocol.end_marker}also ignored"
+    )
+    calls = parse_tool_calls(payload, protocol)
+    assert calls is not None
+    assert calls[0]["function"]["name"] == "get_weather"
+
+    # The same JSON without the request-specific marker is never executable.
+    assert parse_tool_calls(
+        '{"tool_calls":[{"name":"get_weather","arguments":{"city":"上海"}}]}',
+        protocol,
+    ) is None
+
+    bad_arguments = (
+        f"{protocol.start_marker}"
+        '{"tool_calls":[{"name":"get_weather","arguments":{"city":7}}]}'
+        f"{protocol.end_marker}"
+    )
+    assert parse_tool_calls(bad_arguments, protocol) is None
+
+    unknown_tool = (
+        f"{protocol.start_marker}"
+        '{"tool_calls":[{"name":"delete_all","arguments":{}}]}'
+        f"{protocol.end_marker}"
+    )
+    assert parse_tool_calls(unknown_tool, protocol) is None
 
 
 def test_completion_with_tool_calls() -> None:

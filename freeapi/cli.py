@@ -8,18 +8,22 @@ import sys
 import urllib.request
 from pathlib import Path
 
+from . import __version__
 from .config import (
     DEFAULT_HOST,
     DEFAULT_PORT,
     DEFAULT_PROFILE_DIR,
     Settings,
+    devin_profile_dir,
     load_or_create_token,
     profile_dir_for,
+    validate_account_alias,
 )
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="freeapi")
+    parser.add_argument("--version", action="version", version=f"freeapi {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     serve = sub.add_parser("serve", help="start the local gateway")
@@ -29,8 +33,15 @@ def main(argv: list[str] | None = None) -> int:
         "--adapter",
         default="all",
         help="adapter(s) to serve: all (default), a single one "
-        "(deepseek / bailian / glm) or a comma-separated list; requests are "
+        "(deepseek / bailian / glm / devin) or a comma-separated list; requests are "
         "routed by model name",
+    )
+    serve.add_argument(
+        "--model",
+        default=None,
+        help="default model when a request omits model; for Devin: devin-lite, "
+        "devin-normal, devin-ultra, devin-swe-1.7, "
+        "devin-swe-1.7-lightning, devin-gpt-5.6, or devin-fusion",
     )
     serve.add_argument(
         "--profile",
@@ -45,6 +56,17 @@ def main(argv: list[str] | None = None) -> int:
         help="run the browser headless (default; use --no-headless to show "
         "the window, e.g. to complete a login prompt)",
     )
+    serve.add_argument(
+        "--devin-accounts",
+        default="",
+        help="comma-separated Devin account aliases; each uses an isolated profile",
+    )
+    serve.add_argument(
+        "--devin-pool-strategy",
+        choices=("manual", "round-robin", "highest-balance", "smart"),
+        default="round-robin",
+        help="selection strategy when X-FreeAPI-Account is omitted",
+    )
 
     open_cmd = sub.add_parser(
         "open", help="open the provider page in the dedicated browser for manual login"
@@ -52,7 +74,7 @@ def main(argv: list[str] | None = None) -> int:
     open_cmd.add_argument(
         "--adapter",
         default="deepseek",
-        help="provider adapter whose page to open (deepseek / bailian / glm)",
+        help="provider adapter whose page to open (deepseek / bailian / glm / devin)",
     )
     open_cmd.add_argument(
         "--profile",
@@ -60,10 +82,16 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="browser profile dir (default: ~/.freeapi/profiles/<adapter>)",
     )
+    open_cmd.add_argument(
+        "--account",
+        default=None,
+        help="Devin account alias (uses an isolated browser profile)",
+    )
 
     send = sub.add_parser("send", help="send one message through a running gateway")
     send.add_argument("text")
     send.add_argument("--port", type=int, default=DEFAULT_PORT)
+    send.add_argument("--account", default=None, help="Devin account alias")
     send.add_argument(
         "--think", action="store_true", help="also print the model's thinking trace"
     )
@@ -74,6 +102,7 @@ def main(argv: list[str] | None = None) -> int:
         "(streams thinking + answer)",
     )
     chat.add_argument("--port", type=int, default=DEFAULT_PORT)
+    chat.add_argument("--account", default=None, help="Devin account alias")
     chat.add_argument(
         "--no-think", action="store_true", help="hide the model's thinking trace"
     )
@@ -116,14 +145,25 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "serve":
         return _serve(
-            args.port, args.profile, headless=args.headless, adapter=args.adapter, host=args.host
+            args.port,
+            args.profile,
+            headless=args.headless,
+            adapter=args.adapter,
+            host=args.host,
+            model=args.model,
+            devin_accounts=args.devin_accounts,
+            devin_pool_strategy=args.devin_pool_strategy,
         )
     if args.command == "open":
-        return asyncio.run(_open(args.profile, args.adapter))
+        return asyncio.run(_open(args.profile, args.adapter, args.account))
     if args.command == "send":
-        return _send(args.text, args.port, show_think=args.think)
+        return _send(
+            args.text, args.port, show_think=args.think, account=args.account
+        )
     if args.command == "chat":
-        return _chat(args.port, show_think=not args.no_think)
+        return _chat(
+            args.port, show_think=not args.no_think, account=args.account
+        )
     if args.command == "token":
         print(load_or_create_token())
         return 0
@@ -140,6 +180,9 @@ def _serve(
     headless: bool = False,
     adapter: str = "all",
     host: str = DEFAULT_HOST,
+    model: str | None = None,
+    devin_accounts: str = "",
+    devin_pool_strategy: str = "round-robin",
 ) -> int:
     import uvicorn
 
@@ -161,9 +204,51 @@ def _serve(
     if profile is not None and len(adapter_ids) > 1:
         print("--profile 只能配合单个适配器使用")
         return 1
+    try:
+        account_ids = list(
+            dict.fromkeys(
+                validate_account_alias(value)
+                for value in devin_accounts.split(",")
+                if value.strip()
+            )
+        )
+    except ValueError as error:
+        print(f"Invalid Devin account alias: {error}")
+        return 1
+    if account_ids and "devin" not in adapter_ids:
+        print("--devin-accounts requires the devin adapter")
+        return 1
+    if account_ids and profile is not None:
+        print("--profile cannot be combined with --devin-accounts")
+        return 1
+    if model:
+        model_errors: list[str] = []
+        matched = False
+        for adapter_id in adapter_ids:
+            try:
+                ADAPTERS[adapter_id].build_options(model, {})
+                matched = True
+                break
+            except ValueError as error:
+                model_errors.append(str(error))
+        if not matched:
+            print(f"不支持默认模型 {model}：{'；'.join(model_errors)}")
+            return 1
     load_or_create_token()
     print(f"访问令牌可通过 `freeapi token` 查看；服务监听 {host}。")
     print(f"服务适配器：{', '.join(adapter_ids)}（按模型名自动路由）")
+    for adapter_id in adapter_ids:
+        known = ", ".join(ADAPTERS[adapter_id].known_models)
+        print(f"{adapter_id} 模型：{known}")
+    if model:
+        print(f"请求未填写 model 时默认使用：{model}")
+    if "devin" in adapter_ids:
+        shown_accounts = account_ids or ["default"]
+        print(
+            "Devin accounts: "
+            + ", ".join(shown_accounts)
+            + f" (strategy: {devin_pool_strategy})"
+        )
     settings = Settings(
         host=host,
         port=port,
@@ -171,21 +256,37 @@ def _serve(
         headless=headless,
         adapter=adapter_ids[0],
         adapters=adapter_ids,
+        default_model=model or "",
+        devin_accounts=account_ids,
+        devin_pool_strategy=devin_pool_strategy,
     )
     uvicorn.run(create_app(settings), host=host, port=port, log_level="info")
     return 0
 
 
-async def _open(profile: Path | None, adapter: str = "deepseek") -> int:
+async def _open(
+    profile: Path | None,
+    adapter: str = "deepseek",
+    account: str | None = None,
+) -> int:
     from .adapters import ADAPTERS
     from .browser import BrowserController
 
     if adapter not in ADAPTERS:
         print(f"未知适配器：{adapter}（可用：{', '.join(sorted(ADAPTERS))}）")
         return 1
+    if account is not None and adapter != "devin":
+        print("--account is currently supported only with --adapter devin")
+        return 1
+    try:
+        account_id = validate_account_alias(account) if account else None
+    except ValueError as error:
+        print(f"Invalid Devin account alias: {error}")
+        return 1
     adapter_cls = ADAPTERS[adapter]
     controller = BrowserController(
-        profile or profile_dir_for(adapter),
+        profile
+        or (devin_profile_dir(account_id) if account_id else profile_dir_for(adapter)),
         target_url_fragment=adapter_cls.url_fragment,
     )
     await controller.start()
@@ -208,13 +309,15 @@ _RESET = "\033[0m"
 
 
 class _GatewayClient:
-    def __init__(self, port: int) -> None:
+    def __init__(self, port: int, account: str | None = None) -> None:
         token = load_or_create_token()
         self.base = f"http://{DEFAULT_HOST}:{port}"
         self.headers = {
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
         }
+        if account:
+            self.headers["X-FreeAPI-Account"] = validate_account_alias(account)
 
     def post(self, path: str, payload: dict) -> dict:
         request = urllib.request.Request(
@@ -274,14 +377,29 @@ class _GatewayClient:
         return 0
 
 
-def _send(text: str, port: int, show_think: bool = False) -> int:
-    client = _GatewayClient(port)
+def _send(
+    text: str,
+    port: int,
+    show_think: bool = False,
+    account: str | None = None,
+) -> int:
+    try:
+        client = _GatewayClient(port, account)
+    except ValueError as error:
+        print(f"Invalid Devin account alias: {error}", file=sys.stderr)
+        return 1
     session_id = client.create_session()
     return client.stream_job(session_id, text, show_think)
 
 
-def _chat(port: int, show_think: bool = True) -> int:
-    client = _GatewayClient(port)
+def _chat(
+    port: int, show_think: bool = True, account: str | None = None
+) -> int:
+    try:
+        client = _GatewayClient(port, account)
+    except ValueError as error:
+        print(f"Invalid Devin account alias: {error}", file=sys.stderr)
+        return 1
     session_id = client.create_session()
     print(
         "多轮对话模式：直接输入内容发送（上下文由页面会话自动保持）；"

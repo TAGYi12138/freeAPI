@@ -1,0 +1,97 @@
+"""Headless end-to-end smoke test for the bundled management console.
+
+This test uses a temporary Bailian-only gateway and never sends a model request.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import socket
+import sys
+import tempfile
+from pathlib import Path
+
+import uvicorn
+from playwright.async_api import async_playwright, expect
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from freeapi.config import Settings
+from freeapi.gateway import create_app
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+async def main() -> None:
+    root = Path(tempfile.mkdtemp(prefix="freeapi-e2e-"))
+    port = free_port()
+    os.environ["FREEAPI_TOKEN"] = "e2e-admin-token"
+    app = create_app(
+        Settings(
+            host="127.0.0.1",
+            port=port,
+            adapter="bailian",
+            adapters=["bailian"],
+            profile_dir=root / "profile",
+            db_path=root / "freeapi.sqlite",
+        )
+    )
+    server = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+    )
+    server_task = asyncio.create_task(server.serve())
+    try:
+        for _ in range(100):
+            if server.started:
+                break
+            await asyncio.sleep(0.05)
+        if not server.started:
+            raise RuntimeError("test gateway did not start")
+
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.goto(f"http://127.0.0.1:{port}/")
+            await expect(page).to_have_title("freeAPI 控制台")
+            await expect(page.locator("#serviceText")).to_contain_text("运行中")
+
+            await page.locator('[data-page="keys"]').click()
+            await page.locator("#keyName").fill("e2e-client")
+            await page.locator("#keyModels").fill("qwen3.7-max")
+            await page.locator("#keyMinuteLimit").fill("10")
+            await page.locator("#keyDailyLimit").fill("100")
+            await page.locator("#createKey").click()
+            await expect(page.locator("#newKeyResult code")).to_contain_text("freeapi_")
+            await expect(page.locator("#keysTable")).to_contain_text("e2e-client")
+
+            await page.locator('[data-page="routing"]').click()
+            await page.locator("#routingDefault").fill("qwen3.7-max")
+            await page.locator("#routingAliases").fill(
+                '{"e2e-fast":"qwen3.7-max"}'
+            )
+            await page.locator("#routingFallbacks").fill("{}")
+            await page.locator("#saveRouting").click()
+            await expect(page.locator("#toast")).to_contain_text("模型路由配置已保存")
+
+            await page.locator('[data-page="requests"]').click()
+            async with page.expect_download() as download_info:
+                await page.locator("#exportRequestsCsv").click()
+            assert (await download_info.value).suggested_filename.endswith(".csv")
+
+            await page.locator('[data-page="system"]').click()
+            await expect(page.locator("#systemDetails")).to_contain_text("Schema 版本")
+            await expect(page.locator("#systemDetails")).to_contain_text("5")
+            await browser.close()
+    finally:
+        server.should_exit = True
+        await server_task
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+    print("console e2e: PASS")

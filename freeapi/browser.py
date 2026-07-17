@@ -34,12 +34,28 @@ class BrowserController:
         if self._context is not None:
             return
         self.profile_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self._playwright = await async_playwright().start()
-        self._context = await self._playwright.chromium.launch_persistent_context(
-            str(self.profile_dir),
-            headless=self.headless,
-            viewport=None,
-        )
+        if self._playwright is None:
+            self._playwright = await async_playwright().start()
+        try:
+            self._context = await self._playwright.chromium.launch_persistent_context(
+                str(self.profile_dir),
+                headless=self.headless,
+                viewport=None,
+            )
+        except Exception:
+            # A crashed Playwright driver can leave the Python handle present but
+            # unusable. Recreate the driver once; request-level error handling will
+            # report the original provider failure if the second launch also fails.
+            try:
+                await self._playwright.stop()
+            except Exception:
+                pass
+            self._playwright = await async_playwright().start()
+            self._context = await self._playwright.chromium.launch_persistent_context(
+                str(self.profile_dir),
+                headless=self.headless,
+                viewport=None,
+            )
         self._context.on("close", self._on_close)
 
     def _on_close(self, _context: BrowserContext) -> None:

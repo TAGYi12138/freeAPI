@@ -9,9 +9,18 @@ history is flattened into a single prompt.
 from __future__ import annotations
 
 import json
+import secrets
 import time
 import uuid
+from dataclasses import dataclass
 from typing import Any
+
+try:
+    from jsonschema import Draft202012Validator
+    from jsonschema.exceptions import SchemaError
+except ImportError:  # Existing editable installs keep a safe built-in fallback.
+    Draft202012Validator = None  # type: ignore[assignment,misc]
+    SchemaError = ValueError  # type: ignore[assignment,misc]
 
 MODEL_ID = "bailian"
 
@@ -145,43 +154,117 @@ _JSON_SCHEMA_INSTRUCTION = (
 
 RETRY_INSTRUCTION = "注意：你上一次的输出不是合法的 JSON。这次必须只输出 JSON 本身。"
 
-_TOOLS_INSTRUCTION_HEAD = (
-    "你可以调用以下工具。工具定义（JSON）：\n"
-)
+@dataclass(frozen=True)
+class ToolProtocol:
+    """Per-request envelope used to safely emulate function calling."""
 
-_TOOLS_INSTRUCTION_TAIL = (
-    "\n当你需要调用工具时，整条回复必须是且只能是如下格式的一个 JSON 对象：\n"
-    '{"tool_calls": [{"name": "<工具名>", "arguments": {<参数对象>}}]}\n'
-    "严格禁止：JSON 前后的任何文字或解释、Markdown 代码块标记、"
-    "<tool_calls> 之类的 XML/HTML 标签包裹。\n"
-    "不需要调用工具时，直接正常用自然语言回答，不要提及工具格式。"
-)
+    start_marker: str
+    end_marker: str
+    instruction: str
+    schemas: dict[str, dict[str, Any]]
+    call_required: bool = False
+    required_name: str | None = None
 
 
-def tools_instruction(tools: Any) -> str:
-    """Prompt instruction implementing OpenAI's ``tools`` (function calling)."""
+def build_tool_protocol(
+    tools: Any, tool_choice: Any = None, nonce: str | None = None
+) -> ToolProtocol | None:
+    """Create a nonce-bound tool protocol for one completion request."""
     if not isinstance(tools, list) or not tools:
-        return ""
+        return None
     functions = []
+    schemas: dict[str, dict[str, Any]] = {}
     for tool in tools:
         if not isinstance(tool, dict):
             continue
         function = tool.get("function") if tool.get("type") == "function" else tool
         if isinstance(function, dict) and function.get("name"):
+            name = str(function["name"])
+            schema = function.get("parameters", {})
+            if not isinstance(schema, dict):
+                schema = {}
             functions.append(
                 {
-                    "name": function.get("name"),
+                    "name": name,
                     "description": function.get("description", ""),
-                    "parameters": function.get("parameters", {}),
+                    "parameters": schema,
                 }
             )
+            schemas[name] = schema
     if not functions:
-        return ""
+        return None
+
+    required_name: str | None = None
+    call_required = tool_choice == "required"
+    if isinstance(tool_choice, dict):
+        selected = tool_choice.get("function")
+        if isinstance(selected, dict) and selected.get("name"):
+            required_name = str(selected["name"])
+            call_required = True
+    if required_name and required_name not in schemas:
+        raise ValueError(f"tool_choice references unknown tool: {required_name}")
+
+    token = nonce or secrets.token_hex(12)
+    start_marker = f"<FREEAPI_TOOL_CALL_{token}>"
+    end_marker = f"</FREEAPI_TOOL_CALL_{token}>"
     rendered = json.dumps(functions, ensure_ascii=False)
-    return _TOOLS_INSTRUCTION_HEAD + rendered + _TOOLS_INSTRUCTION_TAIL
+    instruction = (
+        "【freeAPI 工具协议】你可以调用以下工具。工具定义（JSON）：\n"
+        f"{rendered}\n"
+        "如果决定调用工具，整条回复必须严格使用下面的随机边界；"
+        "边界字符串必须逐字一致，边界外不得有任何文字、解释或代码围栏：\n"
+        f"{start_marker}\n"
+        '{"tool_calls":[{"name":"<工具名>","arguments":{}}]}\n'
+        f"{end_marker}\n"
+        "arguments 必须是 JSON 对象，并严格符合对应工具的 parameters Schema。"
+    )
+    if required_name:
+        instruction += (
+            f"\n本次请求必须调用工具 {required_name}，且只能调用该工具；"
+            "禁止直接回答，禁止调用其他工具。"
+        )
+    elif call_required:
+        instruction += "\n本次请求必须调用至少一个工具，禁止直接回答。"
+    else:
+        instruction += (
+            "\n若不需要工具，直接输出自然语言答案，并且绝对不要输出上述任一边界。"
+        )
+    return ToolProtocol(
+        start_marker=start_marker,
+        end_marker=end_marker,
+        instruction=instruction,
+        schemas=schemas,
+        call_required=call_required,
+        required_name=required_name,
+    )
 
 
-def parse_tool_calls(text: str) -> list[dict[str, Any]] | None:
+def tools_instruction(tools: Any, tool_choice: Any = None) -> str:
+    """Backward-compatible helper returning a generated protocol prompt."""
+    protocol = build_tool_protocol(tools, tool_choice)
+    return protocol.instruction if protocol else ""
+
+
+def tool_protocol_attempted(text: str, protocol: ToolProtocol) -> bool:
+    return protocol.start_marker in text or protocol.end_marker in text
+
+
+def tool_protocol_retry_instruction(protocol: ToolProtocol) -> str:
+    required = (
+        f"工具名必须是 {protocol.required_name}。"
+        if protocol.required_name
+        else "只能使用工具定义中列出的工具名。"
+    )
+    return (
+        "你上一次没有遵守 freeAPI 工具协议。重新作答；不要解释错误。"
+        f"{required}只输出从 {protocol.start_marker} 开始、到 "
+        f"{protocol.end_marker} 结束的合法工具 JSON。"
+    )
+
+
+def parse_tool_calls(
+    text: str, protocol: ToolProtocol | None = None
+) -> list[dict[str, Any]] | None:
     """Parse a reply into OpenAI-format ``tool_calls``, or None.
 
     Accepts ``{"tool_calls": [...]}``, a bare single call
@@ -190,11 +273,98 @@ def parse_tool_calls(text: str) -> list[dict[str, Any]] | None:
     prose, code fences, or tag wrappers like ``<tool_calls>``. Scans every
     balanced JSON value in the text and returns the first that matches.
     """
+    if protocol is not None:
+        if text.count(protocol.start_marker) != 1 or text.count(protocol.end_marker) != 1:
+            return None
+        start = text.find(protocol.start_marker) + len(protocol.start_marker)
+        end = text.find(protocol.end_marker, start)
+        if end < start:
+            return None
+        payload = text[start:end].strip()
+        try:
+            value = json.loads(payload)
+        except json.JSONDecodeError:
+            return None
+        calls = _convert_tool_calls(value)
+        if not calls or not _validate_protocol_calls(calls, protocol):
+            return None
+        return calls
+
     for value in iter_json_values(text):
         calls = _convert_tool_calls(value)
         if calls:
             return calls
     return None
+
+
+def _validate_protocol_calls(calls: list[dict[str, Any]], protocol: ToolProtocol) -> bool:
+    for call in calls:
+        function = call["function"]
+        name = function["name"]
+        if name not in protocol.schemas:
+            return False
+        if protocol.required_name and name != protocol.required_name:
+            return False
+        try:
+            arguments = json.loads(function["arguments"])
+        except (TypeError, json.JSONDecodeError):
+            return False
+        if not isinstance(arguments, dict):
+            return False
+        if not _schema_valid(arguments, protocol.schemas[name]):
+            return False
+    return True
+
+
+def _schema_valid(value: Any, schema: dict[str, Any]) -> bool:
+    """Validate the common JSON Schema subset used by OpenAI tools."""
+    if not schema:
+        return True
+    if Draft202012Validator is not None:
+        try:
+            Draft202012Validator.check_schema(schema)
+            return Draft202012Validator(schema).is_valid(value)
+        except SchemaError:
+            return False
+    if "const" in schema and value != schema["const"]:
+        return False
+    if isinstance(schema.get("enum"), list) and value not in schema["enum"]:
+        return False
+    expected = schema.get("type")
+    type_ok = {
+        "object": lambda v: isinstance(v, dict),
+        "array": lambda v: isinstance(v, list),
+        "string": lambda v: isinstance(v, str),
+        "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+        "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+        "boolean": lambda v: isinstance(v, bool),
+        "null": lambda v: v is None,
+    }
+    if isinstance(expected, str) and expected in type_ok and not type_ok[expected](value):
+        return False
+    if isinstance(expected, list) and not any(
+        item in type_ok and type_ok[item](value) for item in expected
+    ):
+        return False
+    if isinstance(value, dict):
+        required = schema.get("required", [])
+        if isinstance(required, list) and any(key not in value for key in required):
+            return False
+        properties = schema.get("properties", {})
+        if not isinstance(properties, dict):
+            properties = {}
+        if schema.get("additionalProperties") is False and any(
+            key not in properties for key in value
+        ):
+            return False
+        for key, item in value.items():
+            child_schema = properties.get(key)
+            if isinstance(child_schema, dict) and not _schema_valid(item, child_schema):
+                return False
+    if isinstance(value, list) and isinstance(schema.get("items"), dict):
+        if any(not _schema_valid(item, schema["items"]) for item in value):
+            return False
+    return True
 
 
 def _convert_tool_calls(value: Any) -> list[dict[str, Any]] | None:

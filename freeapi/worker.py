@@ -52,10 +52,19 @@ class Worker:
         self.jobs: dict[str, Job] = {}
         self._queue: asyncio.Queue[Job] = asyncio.Queue(maxsize=MAX_QUEUE_SIZE)
         self._task: asyncio.Task | None = None
+        self._browser_operation_lock = asyncio.Lock()
 
     def start(self) -> None:
         if self._task is None:
             self._task = asyncio.create_task(self._run())
+
+    @property
+    def queue_size(self) -> int:
+        return self._queue.qsize()
+
+    @property
+    def healthy(self) -> bool:
+        return self._task is not None and not self._task.done()
 
     async def stop(self) -> None:
         if self._task is not None:
@@ -148,6 +157,10 @@ class Worker:
         return readiness
 
     async def _execute(self, job: Job) -> None:
+        async with self._browser_operation_lock:
+            await self._execute_locked(job)
+
+    async def _execute_locked(self, job: Job) -> None:
         self._set_state(job, JobState.PREPARING_BROWSER)
         try:
             await self.browser.start()
@@ -167,11 +180,6 @@ class Worker:
         keep_open = False
         try:
             await self._converse(job, page)
-            if job.fresh_tab:
-                try:
-                    await self.adapter.cleanup_conversation(page)
-                except Exception:  # noqa: BLE001
-                    logger.exception("conversation cleanup failed for job %s", job.id)
         except AdapterError as error:
             # Leave the tab showing the provider's login wall so the user can
             # sign in there, unless a working tab already sits on the site.
@@ -185,11 +193,68 @@ class Worker:
                 keep_open = True
             raise
         finally:
+            if job.fresh_tab and not keep_open:
+                try:
+                    await self.adapter.cleanup_conversation(page)
+                except Exception:  # noqa: BLE001
+                    logger.exception("conversation cleanup failed for job %s", job.id)
             if job.fresh_tab and not keep_open and not page.is_closed():
                 try:
                     await page.close()
                 except Exception:  # noqa: BLE001
                     pass
+
+    async def account_usage(self) -> dict[str, Any]:
+        getter = getattr(self.adapter, "get_account_usage", None)
+        if getter is None:
+            raise AdapterError(
+                JobState.FAILED,
+                f"{self.adapter.adapter_id} does not expose account usage",
+            )
+        async with self._browser_operation_lock:
+            try:
+                await self.browser.start()
+            except Exception as error:
+                raise AdapterError(
+                    JobState.FAILED,
+                    "browser failed to start (profile may be locked by another "
+                    f"Chrome instance): {error}",
+                ) from error
+            page = await self.browser.new_page()
+            try:
+                await page.goto(
+                    self.adapter.target_url_for({}), wait_until="domcontentloaded"
+                )
+                return await getter(page)
+            finally:
+                try:
+                    await self.adapter.cleanup_conversation(page)
+                except Exception:  # noqa: BLE001
+                    logger.exception("account usage page cleanup failed")
+                if not page.is_closed():
+                    try:
+                        await page.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+
+    async def open_provider_page(self) -> str:
+        """Open the provider in this worker's browser without racing a job."""
+        async with self._browser_operation_lock:
+            try:
+                await self.browser.start()
+            except Exception as error:
+                raise AdapterError(
+                    JobState.FAILED,
+                    "browser failed to start (profile may be locked by another "
+                    f"Chrome instance): {error}",
+                ) from error
+            page = await self.browser.page()
+            if not await self.adapter.detect_page(page):
+                await page.goto(
+                    self.adapter.target_url_for({}),
+                    wait_until="domcontentloaded",
+                )
+            return await self.adapter.inspect_readiness(page)
 
     async def _converse(self, job: Job, page: Any) -> None:
         settings = self.settings
@@ -287,6 +352,8 @@ class Worker:
     def _emit(self, job: Job, event: str, data: dict[str, Any]) -> None:
         message = {"event": event, "data": data}
         job.history.append(message)
+        if event != "response.delta":
+            self.store.add_job_event(job.id, event, data)
         for queue in job.subscribers:
             queue.put_nowait(message)
 
