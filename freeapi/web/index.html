@@ -74,7 +74,7 @@
     </section>
 
     <section class="page" id="page-accounts">
-      <header class="page-header"><div><h1>Devin 账号池</h1><p>登录状态、浏览器、队列和账户额度</p></div><div class="actions"><input id="newAccountId" maxlength="254" autocomplete="username" placeholder="GitHub 用户名或登录邮箱" title="账号名固定为提供的用户名；邮箱使用 @ 前部分，同名账号自动追加时间后缀"><button id="addAccount">添加账号</button><button id="refreshAccounts">刷新状态</button><button id="refreshUsage" class="primary">刷新额度</button></div></header>
+      <header class="page-header"><div><h1>Devin 账号池</h1><p>登录状态、浏览器、队列和账户额度</p></div><div class="actions"><button id="addAccount">添加账号</button><button id="refreshAccounts">刷新状态</button><button id="refreshUsage" class="primary">刷新额度</button></div></header>
       <article class="panel pool-config"><div><b>账号池策略</b><span>配置会持久保存；低于余额阈值的账号自动停止调度</span></div><label>调度<select id="poolStrategy"><option value="smart">智能调度</option><option value="round-robin">轮询</option><option value="highest-balance">最高余额优先</option><option value="manual">仅手动指定</option></select></label><label>最低余额（美元）<input id="balanceThreshold" type="number" min="0" step="0.01" value="0"></label><label>自动检查<select id="usagePollInterval"><option value="0">关闭</option><option value="300">每 5 分钟</option><option value="900">每 15 分钟</option><option value="3600">每小时</option></select></label><button id="savePoolConfig" class="primary">保存</button></article>
       <div id="accountSummary" class="metrics"></div>
       <article class="panel"><div class="panel-head"><h2>账号列表</h2></div><div class="table-wrap"><table><thead><tr><th>账号</th><th>健康状态</th><th>浏览器</th><th>页面状态</th><th>登录向导</th><th>计划</th><th>剩余余额</th><th>队列</th><th>操作</th></tr></thead><tbody id="accountsTable"></tbody></table></div></article>
@@ -153,7 +153,7 @@
   <div id="drawerBackdrop" class="drawer-backdrop"></div>
 
   <dialog id="loginDialog" class="login-dialog">
-    <div class="login-dialog-head"><div><b>Devin 辅助登录</b><span id="loginDialogAccount" class="mono"></span></div><button id="closeLoginDialog" aria-label="关闭">关闭</button></div>
+    <div class="login-dialog-head"><div><b id="loginDialogTitle">Devin 辅助登录</b><span id="loginDialogAccount" class="mono"></span></div><button id="closeLoginDialog" aria-label="关闭">关闭</button></div>
     <div class="login-dialog-body">
       <article class="notice">仅用于你本人拥有或获授权的账号。系统不会绕过 CAPTCHA、Passkey、设备验证或组织 SSO；遇到这些验证时会暂停并等待你在可视浏览器中完成。</article>
       <div id="loginStatusCard" class="login-status-card"></div>

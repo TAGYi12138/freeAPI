@@ -12,7 +12,10 @@ _SECRET_PATTERNS = (
     re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+"),
     re.compile(r"\bfreeapi_[A-Za-z0-9_-]{12,}\b"),
     re.compile(r"(?i)\b(authorization|cookie|password|secret|token)(\s*[:=]\s*)([^\s,;]+)"),
-    re.compile(r"(?i)([?&](?:access_token|token|key|auth|secret)=)[^&#\s]+"),
+    # Browser/Playwright errors often embed full navigation URLs. Redact every
+    # query value rather than trying to enumerate OAuth parameter names such
+    # as code, state, code_challenge or provider-specific tokens.
+    re.compile(r"(?i)([?&][A-Za-z0-9_.~-]+=)[^&#\s\"']+"),
     re.compile(r"(?i)data:image/[^;\s]+;base64,[A-Za-z0-9+/=]{20,}"),
 )
 

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from freeapi.devin_login import (
     DEVIN_LOGIN_URL,
     GITHUB_AUTHORIZE_SELECTORS,
@@ -7,6 +9,8 @@ from freeapi.devin_login import (
     GITHUB_USERNAME_SELECTORS,
     _human_reason,
     _is_devin_authenticated_url,
+    _is_github_totp_url,
+    _submit_totp_code,
 )
 
 
@@ -42,3 +46,31 @@ def test_devin_callback_is_not_reported_authenticated_early() -> None:
         "https://app.devin.ai/auth/callback?code=redacted&state=redacted"
     )
     assert _is_devin_authenticated_url("https://app.devin.ai/org/example")
+
+
+def test_totp_route_detection_excludes_devin_callback() -> None:
+    assert _is_github_totp_url("https://github.com/sessions/two-factor/app")
+    assert not _is_github_totp_url(
+        "https://app.devin.ai/auth/callback?code=redacted&state=redacted"
+    )
+
+
+def test_totp_fill_navigation_does_not_press_stale_locator() -> None:
+    class FakePage:
+        url = "https://github.com/sessions/two-factor/app"
+
+    class FakeInput:
+        pressed = False
+
+        async def fill(self, code: str, *, timeout: int) -> None:
+            assert code == "123456"
+            assert timeout == 5000
+            page.url = "https://app.devin.ai/auth/callback?code=redacted"
+
+        async def press(self, key: str, *, timeout: int) -> None:
+            self.pressed = True
+
+    page = FakePage()
+    locator = FakeInput()
+    asyncio.run(_submit_totp_code(page, locator, "123456"))
+    assert locator.pressed is False

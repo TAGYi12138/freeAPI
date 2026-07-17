@@ -132,6 +132,36 @@ def _is_devin_authenticated_url(value: str) -> bool:
     )
 
 
+def _is_github_totp_url(value: str) -> bool:
+    host, path = _url_parts(value)
+    return host == "github.com" and path.startswith("/sessions/two-factor")
+
+
+async def _submit_totp_code(page: Page, totp_input: Locator, code: str) -> None:
+    """Submit a TOTP without turning a successful navigation into a failure.
+
+    GitHub may submit while the code is filled, the user may click Verify at
+    the same time, or Playwright may still be waiting on the old locator while
+    the page has already reached Devin's callback. Locator errors are only real
+    failures while the browser is still on the GitHub TOTP route.
+    """
+
+    try:
+        await totp_input.fill(code, timeout=5000)
+        if not _is_github_totp_url(page.url):
+            return
+        submit = await _first_visible(page, GITHUB_SUBMIT_SELECTORS)
+        if not _is_github_totp_url(page.url):
+            return
+        if submit is not None:
+            await submit.click(timeout=5000)
+        else:
+            await totp_input.press("Enter", timeout=5000)
+    except Exception:
+        if _is_github_totp_url(page.url):
+            raise
+
+
 async def run_assisted_login(
     browser: object,
     adapter: object,
@@ -289,14 +319,20 @@ async def run_assisted_login(
                             False,
                         )
                         code = generate_totp(credentials.totp_secret)
-                    await totp_input.fill(code)
-                    submit = await _first_visible(github_page, GITHUB_SUBMIT_SELECTORS)
-                    if submit is not None:
-                        await submit.click(timeout=3000)
-                    else:
-                        await totp_input.press("Enter")
+                    await _submit_totp_code(github_page, totp_input, code)
                     totp_submitted = True
+                    update(
+                        "waiting_callback",
+                        "动态验证码已提交，正在等待 Devin 完成 OAuth 登录",
+                        False,
+                    )
                     await asyncio.sleep(1.5)
+
+            elif totp_input is not None and totp_submitted and _is_github_totp_url(
+                github_page.url
+            ):
+                waiting_message = "GitHub 未接受动态验证码，请在浏览器中人工继续"
+                update("waiting_human", waiting_message, True)
 
             github_host, github_path = _url_parts(github_page.url)
             authorize = (

@@ -150,6 +150,10 @@ class DevinLoginRequest(BaseModel):
     timeout_s: float = Field(default=300.0, ge=30.0, le=900.0)
 
 
+class DevinAccountOnboardRequest(DevinLoginRequest):
+    username: str = Field(min_length=1, max_length=254)
+
+
 class LogPersistenceRequest(BaseModel):
     enabled: bool = True
     retention_days: int = Field(default=7, ge=1, le=90)
@@ -1775,6 +1779,42 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             body.remember,
         )
         return {"account": account, **_login_snapshot(account)}
+
+    @app.post(
+        "/v1/providers/devin/accounts/onboard",
+        dependencies=[Depends(require_token)],
+        status_code=202,
+    )
+    async def onboard_devin_account(
+        body: DevinAccountOnboardRequest,
+    ) -> dict[str, Any]:
+        """Atomically create an account profile and start assisted login.
+
+        The username determines the immutable account id. Validation or login
+        startup failures roll the new runtime entry back so the console never
+        leaves a credential-less placeholder account behind.
+        """
+
+        created = await add_devin_account(
+            DevinAccountCreateRequest(username=body.username)
+        )
+        account = created["id"]
+        login_username = body.username if body.password is not None else None
+        login_body = DevinLoginRequest(
+            username=login_username,
+            password=body.password,
+            totp_secret=body.totp_secret,
+            otp_url=body.otp_url,
+            remember=body.remember,
+            timeout_s=body.timeout_s,
+        )
+        try:
+            return await start_devin_login(account, login_body)
+        except Exception:
+            # No login task exists when start_devin_login raises. Reuse the
+            # normal removal path to stop the worker and clear every registry.
+            await remove_devin_account(account)
+            raise
 
     @app.post(
         "/v1/providers/devin/accounts/{account}/login/cancel",

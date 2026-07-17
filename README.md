@@ -274,8 +274,9 @@ freeapi serve --adapter devin \
 将备份恢复到其他机器或其他 Windows 用户后，应删除旧密文并重新配置凭据。移除账号
 会保留 Chromium Profile，但删除该账号单独保存的辅助登录凭据。
 
-添加账号时必须输入 GitHub 用户名或登录邮箱。账号 ID 固定为规范化后的用户名；邮箱
-使用 `@` 前的本地部分。首次添加直接使用用户名，同名账号由服务端自动生成
+点击“添加账号”会直接打开辅助登录弹窗，不需要先创建空账号条目。提交弹窗时，服务端
+一次完成账号 ID 生成、独立 Profile 建立和辅助登录启动；启动前验证失败会回滚条目。
+账号 ID 固定为规范化后的 GitHub 用户名；邮箱使用 `@` 前的本地部分。首次添加直接使用用户名，同名账号由服务端自动生成
 `用户名-YYYYMMDD-HHMMSS`，极端情况下同一秒再次重名才追加序号。账号 ID 创建后
 不会因为后续登录信息变化而自动改名，便于查找并保持 Profile 路径稳定。
 
@@ -386,6 +387,7 @@ OpenAI SDK 和 LangChain 的隐式重试。可通过 `--delay`、`--retries` 和
 | `GET` | `/v1/providers/devin/usage/history` | 查询账号余额历史样本 |
 | `GET` | `/v1/providers/devin/accounts` | Devin 账号池成员与运行状态 |
 | `POST` | `/v1/providers/devin/accounts` | 在线添加独立 Profile 的 Devin 账号 |
+| `POST` | `/v1/providers/devin/accounts/onboard` | 一次创建账号、Profile 并启动辅助登录 |
 | `DELETE` | `/v1/providers/devin/accounts/{account}` | 移除账号但保留 Profile 数据 |
 | `POST` | `/v1/providers/devin/accounts/{account}/stop` | 安全停止空闲账号浏览器 |
 | `GET/PUT` | `/v1/providers/devin/pool/config` | 持久化账号池策略、余额阈值和检查周期 |

@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from freeapi.config import Settings, load_or_create_token
 from freeapi.gateway import create_app
 from freeapi.state import JobState
-from freeapi.worker import Job
+from freeapi.worker import Job, Worker
 
 
 @pytest.fixture()
@@ -560,6 +560,87 @@ def test_devin_account_username_is_immutable_alias_with_timed_duplicates(
     assert duplicate.status_code == 200
     assert duplicate.json()["id"].startswith("octocat-20")
     assert duplicate.json()["id"] != first.json()["id"]
+
+
+def test_devin_onboarding_creates_account_and_starts_login_in_one_request(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("FREEAPI_TOKEN", "test-token")
+
+    async def fake_login(self, credentials, update, cancel_event, *, timeout_s):
+        assert credentials.username == "octocat@example.com"
+        assert credentials.password == "not-echoed"
+        update("authenticated", "Devin 登录成功", False)
+        return "authenticated"
+
+    monkeypatch.setattr(Worker, "assisted_login", fake_login)
+    app = create_app(
+        Settings(
+            adapter="devin",
+            profile_dir=tmp_path / "profiles",
+            db_path=tmp_path / "db.sqlite",
+            devin_accounts=["main"],
+        )
+    )
+    with TestClient(app) as test_client:
+        response = test_client.post(
+            "/v1/providers/devin/accounts/onboard",
+            headers=AUTH,
+            json={
+                "username": "octocat@example.com",
+                "password": "not-echoed",
+                "remember": False,
+            },
+        )
+        deadline = time.time() + 2
+        status = test_client.get(
+            "/v1/providers/devin/accounts/octocat/login", headers=AUTH
+        )
+        while status.json()["running"] and time.time() < deadline:
+            time.sleep(0.01)
+            status = test_client.get(
+                "/v1/providers/devin/accounts/octocat/login", headers=AUTH
+            )
+
+    assert response.status_code == 202
+    assert response.json()["account"] == "octocat"
+    assert status.json()["phase"] == "authenticated"
+    assert "not-echoed" not in response.text + status.text
+
+
+def test_devin_onboarding_rolls_back_placeholder_on_validation_failure(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("FREEAPI_TOKEN", "test-token")
+    app = create_app(
+        Settings(
+            adapter="devin",
+            profile_dir=tmp_path / "profiles",
+            db_path=tmp_path / "db.sqlite",
+            devin_accounts=["main"],
+        )
+    )
+    with TestClient(app) as test_client:
+        response = test_client.post(
+            "/v1/providers/devin/accounts/onboard",
+            headers=AUTH,
+            json={
+                "username": "octocat",
+                "password": "not-echoed",
+                "totp_secret": "JBSWY3DPEHPK3PXP",
+                "otp_url": (
+                    "https://kloping.top/api/2fa0?secret="
+                    "JBSWY3DPEHPK3PXP"
+                ),
+            },
+        )
+        accounts = test_client.get(
+            "/v1/providers/devin/accounts", headers=AUTH
+        ).json()["data"]
+
+    assert response.status_code == 409
+    assert [row["id"] for row in accounts] == ["main"]
+    assert "not-echoed" not in response.text
 
 
 def test_devin_assisted_login_state_machine_never_echoes_secrets(

@@ -3,10 +3,12 @@
 ## 0.3.1
 
 - Account IDs are now fixed to the supplied GitHub username (or email local-part); duplicates receive a server-generated `YYYYMMDD-HHMMSS` suffix instead of numeric aliases.
+- The console now opens the assisted-login dialog before account creation; one onboarding request creates the account/Profile and starts login, rolling back startup validation failures.
 - Added a restricted external OTP provider mode for `https://kloping.top/api/2fa0` with HTTPS/host/path validation, no redirects, bounded responses and strict six-digit JSON parsing.
 - Added inline login validation and visible 409 diagnostics for TOTP setup keys, current codes and provider URLs.
 - Extended DPAPI credential protection and log redaction to external OTP URLs and their `secret` query parameter.
 - Updated assisted login from a sanitized production capture: use the current `/login` flow, distinguish optional passkey/recovery links from blocking challenges, restrict OAuth consent clicks, and wait past `/auth/callback` for the authenticated app page.
+- Fixed a TOTP submission race where navigation to Devin's callback invalidated the old GitHub locator and incorrectly marked a successful login as failed; browser-error URLs now redact every query value.
 - Added a metadata-only visible-browser login discovery script that excludes input values, bodies, headers, cookies, storage and query values.
 
 ## 0.3.0

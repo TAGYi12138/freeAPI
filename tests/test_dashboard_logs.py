@@ -9,6 +9,7 @@ def test_log_redaction_covers_credentials_and_image_payloads():
         "freeapi_abcdefghijklmnopqrstuvwxyz "
         "https://example.test/?access_token=value "
         "https://kloping.top/api/2fa0?secret=TOPSECRETVALUE "
+        "https://app.devin.ai/auth/callback?code=ONE_TIME_CODE&state=OAUTH_STATE "
         "data:image/png;base64,ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
     )
     redacted = redact_log_message(message)
@@ -16,6 +17,8 @@ def test_log_redaction_covers_credentials_and_image_payloads():
     assert "abcdefghijklmnopqrstuvwxyz" not in redacted
     assert "access_token=value" not in redacted
     assert "TOPSECRETVALUE" not in redacted
+    assert "ONE_TIME_CODE" not in redacted
+    assert "OAUTH_STATE" not in redacted
     assert "ABCDEFGHIJKLMNOPQRSTUVWXYZ" not in redacted
     assert redacted.count("[REDACTED]") >= 4
 

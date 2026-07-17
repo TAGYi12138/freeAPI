@@ -1,5 +1,5 @@
 const TOKEN = window.__FREEAPI_TOKEN__ || "";
-const state = { models: [], capabilities: [], accounts: [], usage: new Map(), history: [], images: [], logCursor: 0, logAbort: null, logsPaused: false, compatPlan: [], detailId: "", loginAccount: "", loginPoll: null };
+const state = { models: [], capabilities: [], accounts: [], usage: new Map(), history: [], images: [], logCursor: 0, logAbort: null, logsPaused: false, compatPlan: [], detailId: "", loginAccount: "", loginCreating: false, loginPoll: null };
 const $ = (id) => document.getElementById(id);
 
 async function api(path, options = {}) {
@@ -340,9 +340,10 @@ function renderLoginStatus(data) {
   const storage = data.credentials?.persistent_supported ? "Windows DPAPI 可用" : "当前平台仅支持一次性凭据";
   meta.textContent = `${saved} · ${storage}${data.updated_at ? ` · 更新于 ${formatTime(data.updated_at)}` : ""}`;
   target.append(top, message, meta);
-  $("cancelAssistedLogin").disabled = !data.running;
+  $("cancelAssistedLogin").disabled = state.loginCreating || !data.running;
   $("startAssistedLogin").disabled = Boolean(data.running);
-  $("deleteLoginCredentials").disabled = !data.credentials?.saved;
+  $("openLoginBrowser").disabled = state.loginCreating;
+  $("deleteLoginCredentials").disabled = state.loginCreating || !data.credentials?.saved;
   $("rememberLoginCredentials").disabled = !data.credentials?.persistent_supported;
   if (data.credentials?.saved && !$("loginUsername").value) $("loginUsername").placeholder = `留空使用 ${data.credentials.username_hint}`;
 }
@@ -363,19 +364,41 @@ async function refreshLoginStatus(schedule = true) {
 }
 
 async function openLoginDialog(account) {
+  state.loginCreating = false;
   state.loginAccount = account;
+  $("loginDialogTitle").textContent = "Devin 辅助登录";
   $("loginDialogAccount").textContent = account;
   $("loginUsername").value = "";
   $("loginPassword").value = "";
   $("loginTotp").value = "";
   $("loginOtpUrl").value = "";
+  $("loginUsername").placeholder = "留空可使用已保存凭据或完全手动登录";
   $("rememberLoginCredentials").checked = false;
   if (!$("loginDialog").open) $("loginDialog").showModal();
   await refreshLoginStatus(true);
 }
 
+function openNewAccountDialog() {
+  stopLoginPolling();
+  state.loginCreating = true;
+  state.loginAccount = "";
+  $("loginDialogTitle").textContent = "添加 Devin 账号";
+  $("loginDialogAccount").textContent = "登录后自动加入账号池";
+  $("loginUsername").value = "";
+  $("loginUsername").placeholder = "必填；同时作为固定账号 ID";
+  $("loginPassword").value = "";
+  $("loginTotp").value = "";
+  $("loginOtpUrl").value = "";
+  $("rememberLoginCredentials").checked = false;
+  const persistent = state.accounts[0]?.login?.credentials?.persistent_supported ?? false;
+  renderLoginStatus({ phase: "idle", message: "填写登录信息后将创建独立 Profile 并立即启动辅助登录", running: false, credentials: { saved: false, persistent_supported: persistent } });
+  if (!$("loginDialog").open) $("loginDialog").showModal();
+  $("loginUsername").focus();
+}
+
 function closeLoginDialog() {
   stopLoginPolling();
+  state.loginCreating = false;
   state.loginAccount = "";
   $("loginPassword").value = "";
   $("loginTotp").value = "";
@@ -384,11 +407,14 @@ function closeLoginDialog() {
 }
 
 async function startAssistedLogin() {
-  const account = state.loginAccount; if (!account) return;
+  const creating = state.loginCreating;
+  const account = state.loginAccount;
+  if (!creating && !account) return;
   const username = $("loginUsername").value.trim();
   const password = $("loginPassword").value;
   let totpSecret = $("loginTotp").value.trim();
   let otpUrl = $("loginOtpUrl").value.trim();
+  if (creating && !username) { renderLoginStatus({ phase: "failed", message: "添加账号必须填写 GitHub 用户名或登录邮箱。", running: false, credentials: { saved: false, persistent_supported: !$("rememberLoginCredentials").disabled } }); $("loginUsername").focus(); return; }
   if (/^https?:\/\//i.test(totpSecret) && !otpUrl) { otpUrl = totpSecret; totpSecret = ""; $("loginTotp").value = ""; $("loginOtpUrl").value = otpUrl; }
   if (totpSecret && otpUrl) { renderLoginStatus({ phase: "failed", message: "本地 TOTP Setup Key 和第三方验证码链接只能选择一种。", running: false, credentials: { saved: false, persistent_supported: true } }); return; }
   if (totpSecret) {
@@ -409,14 +435,22 @@ async function startAssistedLogin() {
   if (otpUrl) body.otp_url = otpUrl;
   $("startAssistedLogin").disabled = true;
   try {
-    const data = await api(`/v1/providers/devin/accounts/${encodeURIComponent(account)}/login`, { method: "POST", body: JSON.stringify(body) });
+    const endpoint = creating ? "/v1/providers/devin/accounts/onboard" : `/v1/providers/devin/accounts/${encodeURIComponent(account)}/login`;
+    const data = await api(endpoint, { method: "POST", body: JSON.stringify(body) });
+    if (creating) {
+      state.loginCreating = false;
+      state.loginAccount = data.account;
+      $("loginDialogTitle").textContent = "Devin 辅助登录";
+      $("loginDialogAccount").textContent = data.account;
+      $("loginUsername").placeholder = "留空可使用已保存凭据或完全手动登录";
+    }
     $("loginPassword").value = ""; $("loginTotp").value = ""; $("loginOtpUrl").value = "";
-    renderLoginStatus(data); toast(`${account} 辅助登录已启动`); await refreshLoginStatus(true);
+    renderLoginStatus(data); toast(creating ? `${data.account} 已创建并启动辅助登录` : `${data.account} 辅助登录已启动`); await loadAccounts(false); await refreshLoginStatus(true);
   } catch (error) {
     $("startAssistedLogin").disabled = false;
     let current = { phase: "failed", running: false, credentials: { saved: false, persistent_supported: true } };
-    try { current = await api(`/v1/providers/devin/accounts/${encodeURIComponent(account)}/login`); } catch {}
-    if (current.running) {
+    if (!creating) { try { current = await api(`/v1/providers/devin/accounts/${encodeURIComponent(account)}/login`); } catch {} }
+    if (!creating && current.running) {
       renderLoginStatus(current);
       toast(`${account} 已有辅助登录任务正在运行`);
       await refreshLoginStatus(true);
@@ -455,12 +489,7 @@ async function openLoginBrowser() {
 }
 
 async function addAccount() {
-  const input = $("newAccountId"); const button = $("addAccount"); const username = input.value.trim();
-  if (!username) { toast("请输入 GitHub 用户名或登录邮箱", true); input.focus(); return; }
-  const original = button.textContent; button.disabled = true; button.textContent = "正在添加…";
-  try { const created = await api("/v1/providers/devin/accounts", { method: "POST", body: JSON.stringify({ username }) }); input.value = ""; toast(`${created.id} 已添加，请使用辅助登录`); await loadAccounts(false); }
-  catch (error) { toast(error.message, true); }
-  finally { button.disabled = false; button.textContent = original; }
+  openNewAccountDialog();
 }
 
 async function stopAccount(account) {
@@ -840,7 +869,6 @@ $("exportRequestsCsv").addEventListener("click", () => downloadRequests("csv"));
 $("exportRequestsJson").addEventListener("click", () => downloadRequests("json"));
 $("refreshAccounts").addEventListener("click", () => loadAccounts(false));
 $("addAccount").addEventListener("click", addAccount);
-$("newAccountId").addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); addAccount(); } });
 $("startAssistedLogin").addEventListener("click", startAssistedLogin);
 $("cancelAssistedLogin").addEventListener("click", cancelAssistedLogin);
 $("deleteLoginCredentials").addEventListener("click", deleteLoginCredentials);

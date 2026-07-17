@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from freeapi.config import Settings
 from freeapi.gateway import create_app
+from freeapi.worker import Worker
 
 
 def free_port() -> int:
@@ -34,6 +35,13 @@ async def main() -> None:
     port = free_port()
     os.environ["FREEAPI_TOKEN"] = "e2e-admin-token"
     os.environ["FREEAPI_HOME"] = str(root)
+    async def fake_assisted_login(
+        self, credentials, update, cancel_event, *, timeout_s=300.0
+    ):
+        update("authenticated", "E2E 登录成功", False)
+        return "authenticated"
+
+    Worker.assisted_login = fake_assisted_login
     app = create_app(
         Settings(
             host="127.0.0.1",
@@ -104,19 +112,26 @@ async def main() -> None:
             )
             await page.locator("#closeLoginDialog").click()
 
-            await page.locator("#newAccountId").fill("")
             await page.locator("#addAccount").click()
-            await expect(page.locator("#toast")).to_contain_text(
-                "请输入 GitHub 用户名"
+            await expect(page.locator("#loginDialog")).to_be_visible()
+            await expect(page.locator("#loginDialogTitle")).to_have_text(
+                "添加 Devin 账号"
             )
-            await page.locator("#newAccountId").fill("octocat@example.com")
-            await page.locator("#addAccount").click()
+            await page.locator("#loginUsername").fill("octocat@example.com")
+            await page.locator("#loginPassword").fill("e2e-only")
+            await page.locator("#startAssistedLogin").click()
             await expect(page.locator("#accountsTable")).to_contain_text("octocat")
-            await page.locator("#newAccountId").fill("octocat@example.com")
+            await expect(page.locator("#loginDialogAccount")).to_have_text("octocat")
+            await page.locator("#closeLoginDialog").click()
+
             await page.locator("#addAccount").click()
+            await page.locator("#loginUsername").fill("octocat@example.com")
+            await page.locator("#loginPassword").fill("e2e-only")
+            await page.locator("#startAssistedLogin").click()
             await expect(page.locator("#accountsTable")).to_contain_text(
                 re.compile(r"octocat-\d{8}-\d{6}")
             )
+            await page.locator("#closeLoginDialog").click()
 
             await page.locator('[data-page="system"]').click()
             await expect(page.locator("#systemDetails")).to_contain_text("Schema 版本")
