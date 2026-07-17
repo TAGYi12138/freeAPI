@@ -52,6 +52,7 @@ INPUT_SELECTORS = [
 ]
 FILE_INPUT_SELECTOR = 'input[type="file"]'
 AGENT_TEAM_SELECTOR = 'button[data-testid="agent-team-toggle"]'
+SEND_BUTTON_SELECTOR = 'div[data-testid="send-button"]'
 STOP_SELECTORS = [
     '[class*="stop" i]',
     'button:has-text("停止")',
@@ -367,6 +368,31 @@ class MinimaxAdapter(ProviderAdapter):
         except Exception:
             pass
 
+    async def _click_send_button(self, page: Page) -> bool:
+        deadline = time.monotonic() + 5.0
+        try:
+            send_button = page.locator(SEND_BUTTON_SELECTOR).first
+            if await send_button.count() == 0:
+                return False
+        except Exception:
+            return False
+        while time.monotonic() < deadline:
+            try:
+                aria_disabled = await send_button.get_attribute("aria-disabled")
+                disabled = await send_button.get_attribute("disabled")
+                classes = (await send_button.get_attribute("class") or "").lower()
+                if (
+                    aria_disabled != "true"
+                    and disabled is None
+                    and "disabled" not in classes
+                ):
+                    await send_button.click()
+                    return True
+            except Exception:
+                pass
+            await asyncio.sleep(0.2)
+        return False
+
     async def send_message(
         self,
         page: Page,
@@ -384,7 +410,8 @@ class MinimaxAdapter(ProviderAdapter):
         if images:
             await self._upload_images(page, images)
         await self._disable_agent_team(page)
-        await textarea.press("Enter")
+        if not await self._click_send_button(page):
+            await textarea.press("Enter")
         if await self._wait_input_cleared(textarea, timeout_s=4.0):
             return
         raise AdapterError(
