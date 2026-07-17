@@ -26,6 +26,7 @@
       <button class="nav-item" data-page="logs">运行日志</button>
       <span class="nav-label">管理</span>
       <button class="nav-item" data-page="keys">API Keys</button>
+      <button class="nav-item" data-page="apiusage">API 使用说明</button>
       <button class="nav-item" data-page="routing">模型路由</button>
       <button class="nav-item" data-page="system">系统信息</button>
     </nav>
@@ -142,6 +143,22 @@
       <header class="page-header"><div><h1>系统信息</h1><p>本地服务、数据库和运行配置</p></div><div class="actions"><button id="backupDatabase">备份数据库</button><button id="refreshSystem">刷新</button></div></header>
       <div id="systemMetrics" class="metrics"></div><article class="panel"><div id="systemDetails" class="panel-body"></div></article>
       <div class="grid two spaced"><article class="panel"><div class="panel-head"><h2>日志保留</h2></div><div class="panel-body form-stack"><label class="check"><input id="logPersistenceEnabled" type="checkbox" checked> 持久化脱敏后的 freeapi 日志</label><label>保留天数<input id="logRetentionDays" type="number" min="1" max="90" value="7"></label><button id="saveLogConfig">保存日志配置</button></div></article><article class="panel"><div class="panel-head"><h2>恢复数据库</h2></div><div class="panel-body form-stack"><article class="notice">恢复会覆盖数据库中的配置和元数据，但不会修改浏览器登录 Profile。必须等待所有请求结束，恢复后需要重启服务。</article><label>SQLite 备份文件<input id="restoreDatabaseFile" type="file" accept=".sqlite,.db,application/vnd.sqlite3"></label><button id="restoreDatabase">验证并恢复</button></div></article></div>
+    </section>
+    <section class="page" id="page-apiusage">
+      <header class="page-header"><div><h1>API 使用说明</h1><p>OpenAI 兼容接口的基础地址、鉴权与调用示例</p></div><button id="refreshApiUsage">刷新</button></header>
+      <article class="notice">调用接口需要在“API Keys”页创建调用 Key（<code>freeapi_...</code>），用作 <code>Authorization: Bearer &lt;Key&gt;</code>。管理员令牌仅用于本控制台，请勿用于业务调用。发送的提示词、代码、工具定义会原样转发给上游模型，本地不做脱敏。</article>
+      <div id="apiUsageMetrics" class="metrics"></div>
+      <article class="panel"><div class="panel-head"><h2>基础信息</h2></div><div class="panel-body form-stack">
+        <label>Base URL<div class="api-copy-row"><code id="apiBaseUrl" class="api-inline">—</code><button class="api-copy" data-copy-target="apiBaseUrl">复制</button></div></label>
+        <label>鉴权请求头<div class="api-copy-row"><code id="apiAuthHeader" class="api-inline">Authorization: Bearer &lt;你的 API Key&gt;</code><button class="api-copy" data-copy-target="apiAuthHeader">复制</button></div></label>
+      </div></article>
+      <div class="grid two">
+        <article class="panel"><div class="panel-head"><h2>curl · 非流式对话</h2><button class="api-copy" data-copy-target="apiCurlChat">复制</button></div><div class="panel-body"><pre class="api-code" id="apiCurlChat"></pre></div></article>
+        <article class="panel"><div class="panel-head"><h2>curl · SSE 流式</h2><button class="api-copy" data-copy-target="apiCurlStream">复制</button></div><div class="panel-body"><pre class="api-code" id="apiCurlStream"></pre></div></article>
+      </div>
+      <article class="panel spaced"><div class="panel-head"><h2>Python · OpenAI SDK</h2><button class="api-copy" data-copy-target="apiPythonSdk">复制</button></div><div class="panel-body"><pre class="api-code" id="apiPythonSdk"></pre></div></article>
+      <article class="panel spaced"><div class="panel-head"><h2>可用模型</h2><span class="muted">请求体的 <code>model</code> 字段可用下列 id；留空则使用默认模型</span></div><div class="table-wrap"><table><thead><tr><th>模型 id</th><th>提供方</th><th>复制</th></tr></thead><tbody id="apiModelsTable"></tbody></table></div></article>
+      <article class="notice spaced">结构化输出（<code>response_format</code>）与工具调用（<code>tools</code>）由 freeAPI 通过约束提示词模拟实现，不代表上游模型具有原生 Function Calling。</article>
     </section>
   </main>
 
