@@ -531,6 +531,46 @@ def test_devin_accounts_can_be_added_stopped_and_removed_online(
     assert last.status_code == 409
 
 
+def test_default_account_is_not_persisted_alongside_real_accounts(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("FREEAPI_TOKEN", "test-token")
+    db_path = tmp_path / "db.sqlite"
+    first = create_app(
+        Settings(
+            adapter="devin",
+            profile_dir=tmp_path / "profiles",
+            db_path=db_path,
+        )
+    )
+    with TestClient(first) as test_client:
+        accounts = test_client.get(
+            "/v1/providers/devin/accounts", headers=AUTH
+        ).json()["data"]
+        assert [row["id"] for row in accounts] == ["default"]
+        added = test_client.post(
+            "/v1/providers/devin/accounts",
+            json={"username": "alice"},
+            headers=AUTH,
+        )
+        assert added.status_code == 200
+
+    # The single-profile "default" placeholder must not linger next to the
+    # real account after a restart, where it would only ever error.
+    second = create_app(
+        Settings(
+            adapter="devin",
+            profile_dir=tmp_path / "profiles",
+            db_path=db_path,
+        )
+    )
+    with TestClient(second) as test_client:
+        accounts = test_client.get(
+            "/v1/providers/devin/accounts", headers=AUTH
+        ).json()["data"]
+    assert [row["id"] for row in accounts] == ["alice"]
+
+
 def test_devin_account_username_is_immutable_alias_with_timed_duplicates(
     tmp_path, monkeypatch
 ):

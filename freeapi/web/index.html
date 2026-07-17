@@ -165,7 +165,7 @@
         <label class="check"><input id="rememberLoginCredentials" type="checkbox"> 使用 Windows DPAPI 为当前用户加密保存</label>
       </div>
       <div class="login-security-note">不勾选“加密保存”时，输入内容只在本次后台任务内存中使用，任务结束后不再保留。第三方验证码链接包含长期 TOTP 密钥，服务提供方能够生成未来验证码；保存时完整链接会使用 Windows DPAPI 加密。登录成功后的 Cookie 仍由该账号的独立 Chromium Profile 保存。</div>
-      <div class="actions login-actions"><button id="startAssistedLogin" class="primary">开始辅助登录</button><button id="openLoginBrowser">仅打开浏览器</button><button id="cancelAssistedLogin">取消任务</button><button id="deleteLoginCredentials">删除已保存凭据</button></div>
+      <div class="actions login-actions"><button id="startAssistedLogin" class="primary">开始辅助登录</button><button id="openLoginBrowser">打开浏览器手动登录</button><button id="cancelAssistedLogin">取消任务</button><button id="deleteLoginCredentials">删除已保存凭据</button></div>
     </div>
   </dialog>
 

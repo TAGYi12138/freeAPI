@@ -342,7 +342,7 @@ function renderLoginStatus(data) {
   target.append(top, message, meta);
   $("cancelAssistedLogin").disabled = state.loginCreating || !data.running;
   $("startAssistedLogin").disabled = Boolean(data.running);
-  $("openLoginBrowser").disabled = state.loginCreating;
+  $("openLoginBrowser").disabled = Boolean(data.running);
   $("deleteLoginCredentials").disabled = state.loginCreating || !data.credentials?.saved;
   $("rememberLoginCredentials").disabled = !data.credentials?.persistent_supported;
   if (data.credentials?.saved && !$("loginUsername").value) $("loginUsername").placeholder = `留空使用 ${data.credentials.username_hint}`;
@@ -391,7 +391,7 @@ function openNewAccountDialog() {
   $("loginOtpUrl").value = "";
   $("rememberLoginCredentials").checked = false;
   const persistent = state.accounts[0]?.login?.credentials?.persistent_supported ?? false;
-  renderLoginStatus({ phase: "idle", message: "填写登录信息后将创建独立 Profile 并立即启动辅助登录", running: false, credentials: { saved: false, persistent_supported: persistent } });
+  renderLoginStatus({ phase: "idle", message: "填写用户名后可“开始辅助登录”自动填写，或“打开浏览器手动登录”自行完成登录", running: false, credentials: { saved: false, persistent_supported: persistent } });
   if (!$("loginDialog").open) $("loginDialog").showModal();
   $("loginUsername").focus();
 }
@@ -478,12 +478,27 @@ async function deleteLoginCredentials() {
 }
 
 async function openLoginBrowser() {
-  if (!state.loginAccount) return;
+  const creating = state.loginCreating;
+  if (!creating && !state.loginAccount) return;
   const button = $("openLoginBrowser"); button.disabled = true;
   const original = button.textContent; button.textContent = "正在打开…";
   try {
-    const result = await api(`/v1/providers/devin/accounts/${encodeURIComponent(state.loginAccount)}/open`, { method: "POST" });
-    toast(`${state.loginAccount} 浏览器已打开，页面状态：${result.page}`); await loadAccounts(false);
+    let account = state.loginAccount;
+    if (creating) {
+      const username = $("loginUsername").value.trim();
+      if (!username) { toast("请先填写 GitHub 用户名作为账号 ID", true); $("loginUsername").focus(); return; }
+      const created = await api("/v1/providers/devin/accounts", { method: "POST", body: JSON.stringify({ username }) });
+      account = created.id;
+      state.loginCreating = false;
+      state.loginAccount = account;
+      $("loginDialogTitle").textContent = "Devin 手动登录";
+      $("loginDialogAccount").textContent = account;
+      $("loginUsername").placeholder = "留空可使用已保存凭据或完全手动登录";
+    }
+    const result = await api(`/v1/providers/devin/accounts/${encodeURIComponent(account)}/open`, { method: "POST" });
+    toast(`${account} 浏览器已打开，请在窗口中手动完成登录，页面状态：${result.page}`);
+    await loadAccounts(false);
+    if (state.loginAccount) await refreshLoginStatus(true);
   } catch (error) { toast(error.message, true); }
   finally { button.disabled = false; button.textContent = original; }
 }

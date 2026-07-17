@@ -26,6 +26,7 @@ from .adapters import ADAPTERS
 from .adapters.base import AdapterError
 from .browser import BrowserController
 from .config import (
+    DEFAULT_DEVIN_ACCOUNT,
     MAX_MESSAGE_CHARS,
     Settings,
     account_alias_from_username,
@@ -220,6 +221,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 alias = validate_account_alias(str(value))
             except ValueError:
                 continue
+            # The "default" placeholder is only a fallback for single-account
+            # installs. It must never be restored alongside real named
+            # accounts, where it would show up unauthenticated and error.
+            if alias == DEFAULT_DEVIN_ACCOUNT:
+                continue
             if alias not in configured_devin_accounts:
                 configured_devin_accounts.append(alias)
     persisted_strategy = store.get_setting("devin.pool.strategy")
@@ -338,8 +344,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "finished_at": None,
             "username_hint": credential_vault.metadata(account)["username_hint"],
         }
+    def _persist_devin_accounts() -> None:
+        # Only real named accounts are persisted. The "default" placeholder is
+        # recreated on demand for single-account installs, so persisting it
+        # would make it linger in the pool next to real accounts and error.
+        store.set_setting(
+            "devin.accounts",
+            [a for a in devin_account_workers if a != DEFAULT_DEVIN_ACCOUNT],
+        )
+
     if devin_account_workers:
-        store.set_setting("devin.accounts", list(devin_account_workers))
+        _persist_devin_accounts()
 
     def _persist_account_health(account: str) -> None:
         if account in devin_account_health:
@@ -1474,7 +1489,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "username_hint": credential_vault.metadata(account)["username_hint"],
         }
         account_worker.start()
-        store.set_setting("devin.accounts", list(devin_account_workers))
+        _persist_devin_accounts()
         gateway_logger.info("Devin account added: %s", account)
         return {
             "id": account,
@@ -1536,7 +1551,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if default_adapter == "devin":
                 app.state.worker = workers["devin"]
                 app.state.browser = browsers["devin"]
-        store.set_setting("devin.accounts", list(devin_account_workers))
+        _persist_devin_accounts()
         gateway_logger.info("Devin account removed (profile preserved): %s", account)
         return {
             "account": account,
