@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.6
+
+- Fixed MiniMax image messages not being sent by submitting via the dedicated send button instead of Enter.
+
 ## 0.3.5
 
 - MiniMax now disables “Agent 团队” before sending so API calls use the plain single-model path.
