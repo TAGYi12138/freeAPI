@@ -1142,6 +1142,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             },
         }
 
+    @app.post(
+        "/v1/providers/{adapter}/open",
+        dependencies=[Depends(require_token)],
+    )
+    async def open_provider_page(adapter: str) -> dict[str, Any]:
+        if adapter not in workers:
+            raise HTTPException(
+                status_code=404,
+                detail=f"gateway is serving adapters: {', '.join(adapter_ids)}",
+            )
+        if adapter == "devin":
+            raise HTTPException(
+                status_code=400,
+                detail="use the Devin account login flow for Devin browser access",
+            )
+        try:
+            readiness = await workers[adapter].open_provider_page()
+        except Exception as error:  # noqa: BLE001
+            raise HTTPException(
+                status_code=502,
+                detail={"error_kind": "browser_open_failed", "message": str(error)},
+            ) from error
+        return {"adapter": adapter, "browser": "running", "page": readiness}
+
     def _request_metadata(row: Any) -> dict[str, Any]:
         return {
             "id": row["id"],

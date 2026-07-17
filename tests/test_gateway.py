@@ -89,6 +89,34 @@ def test_dashboard_overview_requests_and_capabilities(client):
     assert capabilities[0]["tools"] == "prompt_emulated"
 
 
+def test_open_provider_page_for_non_devin_adapter(client, monkeypatch):
+    async def fake_open():
+        return "login_required"
+
+    monkeypatch.setattr(
+        client.app.state.workers["bailian"], "open_provider_page", fake_open
+    )
+    response = client.post("/v1/providers/bailian/open", headers=AUTH)
+    assert response.status_code == 200
+    assert response.json() == {
+        "adapter": "bailian",
+        "browser": "running",
+        "page": "login_required",
+    }
+
+
+def test_open_provider_page_rejects_devin(client):
+    client.app.state.workers["devin"] = object()
+    response = client.post("/v1/providers/devin/open", headers=AUTH)
+    assert response.status_code == 400
+    assert "Devin account login flow" in response.json()["detail"]
+
+
+def test_open_provider_page_rejects_unknown_adapter(client):
+    response = client.post("/v1/providers/missing/open", headers=AUTH)
+    assert response.status_code == 404
+
+
 def test_dashboard_logs_and_request_detail(client):
     logging.getLogger("freeapi.test").warning("dashboard-log-test")
     logs = client.get("/v1/logs", headers=AUTH)

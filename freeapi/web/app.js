@@ -92,7 +92,14 @@ async function loadOverview() {
       const main = document.createElement("div"); main.className = "status-main";
       const texts = document.createElement("div"); const title = document.createElement("b"); title.textContent = name;
       const small = document.createElement("small"); small.textContent = status.page ? `页面：${status.page}` : "浏览器尚未启动";
-      texts.append(title, small); main.append(badge(status.browser), texts); row.append(main, badge(status.page || status.browser)); providers.append(row);
+      texts.append(title, small); main.append(badge(status.browser), texts); row.append(main, badge(status.page || status.browser));
+      if (name !== "devin") {
+        const open = document.createElement("button");
+        open.textContent = "打开浏览器登录";
+        open.addEventListener("click", () => openProvider(name, open));
+        row.append(open);
+      }
+      providers.append(row);
     });
     renderRequestRows($("recentOverview"), requests.data, true);
     $("serviceDot").className = "dot"; $("serviceText").textContent = `运行中 · v${overview.version}`;
@@ -323,6 +330,20 @@ async function openAccount(account, button) {
   try { const result = await api(`/v1/providers/devin/accounts/${encodeURIComponent(account)}/open`, { method: "POST" }); toast(`${account} 浏览器已打开，页面状态：${result.page}`); await loadAccounts(false); }
   catch (error) { toast(error.message, true); }
   finally { button.disabled = false; }
+}
+
+async function openProvider(name, button) {
+  button.disabled = true; button.textContent = "正在打开…";
+  try {
+    const result = await api(`/v1/providers/${encodeURIComponent(name)}/open`, { method: "POST" });
+    toast(`${name} 浏览器已打开，页面状态：${result.page}`);
+    await loadOverview();
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    button.disabled = false;
+    button.textContent = "打开浏览器登录";
+  }
 }
 
 function stopLoginPolling() {

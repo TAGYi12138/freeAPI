@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.3
+
+- Added per-provider browser login buttons for non-Devin adapters in the bundled console.
+
 ## 0.3.2
 
 - Added the MiniMax private-web adapter (agent.minimaxi.com) with MiniMax-M3 / MiniMax-M2.7 / MiniMax-M2.7-highspeed, switchable deep thinking on M3, image input, in-flight cancel via `session/{id}/abort` and temporary-session cleanup.
