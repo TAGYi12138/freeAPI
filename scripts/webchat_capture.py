@@ -16,10 +16,18 @@ Usage
     # capture a new site that you log into with GitHub
     python scripts/webchat_capture.py --url https://chat.example.com/ --name example
 
+    # one-shot, comprehensive capture of everything a new adapter needs
+    # (new conversation, send parameters/modes, model switch, image upload,
+    #  regenerate/stop, rename, delete) -- broadens the URL filters and prints
+    # a full checklist so a single session yields the whole adapter surface
+    python scripts/webchat_capture.py --url https://chat.example.com/ \
+        --name example --adapter-discovery
+
     # discover Devin image uploads and current-account quota/usage endpoints
     python scripts/webchat_capture.py --devin-discovery
 
-Then, in the browser window that opens:
+Then, in the browser window that opens, follow the checklist printed to the
+terminal. In short:
 
 1. Log in once. If the site uses "Sign in with GitHub", click it and complete
    the GitHub OAuth flow (username/password + 2FA + "Authorize") by hand. The
@@ -29,10 +37,15 @@ Then, in the browser window that opens:
 2. Start a NEW conversation and send a short message (e.g. "hello"); wait for
    the full reply to finish streaming.
 3. Send one more message in the same conversation (to see the follow-up
-   request shape).
-4. Optionally toggle any modes the site offers (deep thinking / web search /
-   model switch) and send again.
-5. Come back to this terminal and press Enter to stop and save.
+   request shape and how conversation context is passed).
+4. Toggle every mode the site offers (deep thinking / web search / model
+   switch / sampling options) and send after each change.
+5. Attach an image and send it, delete/archive the conversation, then come
+   back to this terminal and press Enter to stop and save.
+
+Use ``--adapter-discovery`` to have the script print the full, ordered
+checklist (image upload, regenerate, stop, rename, delete, model list, ...)
+and widen the URL filters so all of those operations land in one capture.
 
 Everything is written to ``<name>_capture.jsonl`` next to this script (override
 with ``--out``). Each line is one JSON record. Page fetch/XHR, browser-context
@@ -79,6 +92,13 @@ DEFAULT_URL_FILTERS = [
     "prompt",
     "assistant",
     "inference",
+    "delete",
+    "regenerate",
+    "upload",
+    "attachment",
+    "model",
+    "title",
+    "archive",
 ]
 
 # Extra discovery terms for Devin features that are not necessarily routed
@@ -102,6 +122,52 @@ DEVIN_DISCOVERY_FILTERS = [
     "account",
     "organization",
     "settings",
+]
+
+# Intentionally broad/noisy; opt in via --adapter-discovery for one-shot completeness.
+ADAPTER_DISCOVERY_FILTERS = [
+    "new",
+    "create",
+    "session",
+    "conversation",
+    "thread",
+    "delete",
+    "remove",
+    "archive",
+    "trash",
+    "clear",
+    "bulk",
+    "rename",
+    "title",
+    "update",
+    "regenerate",
+    "retry",
+    "resend",
+    "stop",
+    "abort",
+    "cancel",
+    "interrupt",
+    "pause",
+    "upload",
+    "attachment",
+    "file",
+    "image",
+    "media",
+    "blob",
+    "vision",
+    "model",
+    "models",
+    "param",
+    "option",
+    "config",
+    "setting",
+    "capabilit",
+    "feature",
+    "preference",
+    "mode",
+    "history",
+    "detail",
+    "feedback",
 ]
 
 CAPTURE_BODY_LIMIT = 2_000_000
@@ -898,6 +964,64 @@ DRAIN_JS = r"""
 """
 
 
+def build_checklist(mode: str) -> str:
+    if mode == "devin":
+        return (
+            "\n[devin-capture] Complete this checklist before stopping:\n"
+            "  1. Sign in if needed.\n"
+            "  2. In a NEW session, attach a small PNG/JPEG and send it with "
+            "a short prompt.\n"
+            "  3. Attach a second small image in the same session and send a "
+            "follow-up.\n"
+            "  4. Open account/settings/usage/billing pages and wait for each "
+            "one to load.\n"
+            "  5. Open any quota/credits popover once.\n"
+            "Image bytes and credentials are excluded; multipart metadata, "
+            "numeric quota fields, and response shapes are retained.\n"
+        )
+    if mode == "adapter":
+        return (
+            "\n[adapter-capture] Complete this checklist before stopping:\n"
+            "  1. Log in once. GitHub OAuth pop-ups and redirects are fine; "
+            "finish the login by hand.\n"
+            "  2. Start a NEW conversation, send a short text message, and "
+            "wait for the full reply to finish streaming.\n"
+            "  3. Send a SECOND message in the SAME conversation and wait "
+            "(this captures the follow-up/multi-turn shape and how the "
+            "conversation/parent ID is passed).\n"
+            "  4. Before sending, toggle EACH mode/option the site offers "
+            "one at a time and send after each: deep-thinking on/off, "
+            "web-search on/off, and any sampling/creativity/style switches "
+            "(this captures which request field each maps to).\n"
+            "  5. Open the model picker and switch to a DIFFERENT model, "
+            "then send (this captures the model-list endpoint and "
+            "model-select field).\n"
+            "  6. Attach ONE small PNG/JPEG with a short prompt and send, "
+            "then attach TWO images at once in another message and send "
+            "(this captures upload/attachment endpoint(s), multipart shape, "
+            "and how the message references the uploaded file ID).\n"
+            "  7. Regenerate the last reply if available, and stop/interrupt "
+            "a reply mid-generation once (this captures regenerate and "
+            "stop/cancel endpoints).\n"
+            "  8. Rename the conversation title if available.\n"
+            "  9. Delete or archive the conversation (use sidebar hover -> "
+            "\"...\" -> delete; if multiple delete paths exist, do each once).\n"
+            " 10. Return to the terminal and press Enter.\n"
+            "Image bytes and credentials are excluded; multipart metadata, "
+            "numeric params, request/response shapes, and streaming bodies "
+            "are retained; review the file before sharing.\n"
+        )
+    if mode == "generic":
+        return (
+            "\n[capture] Browser is open. Log in if needed (GitHub OAuth pop-ups\n"
+            "          and redirects are fine — finish the login by hand), then\n"
+            "          send a few messages: a new conversation, a follow-up, and\n"
+            "          optionally toggle any modes the site offers. Capturing in\n"
+            "          the background across all tabs...\n"
+        )
+    raise ValueError(f"unknown checklist mode: {mode}")
+
+
 async def run(
     url: str,
     out_path: Path,
@@ -905,6 +1029,7 @@ async def run(
     filters: list[str],
     capture_all: bool,
     devin_discovery: bool = False,
+    adapter_discovery: bool = False,
 ) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     profile_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -929,27 +1054,13 @@ async def run(
         await page.goto(url, wait_until="domcontentloaded")
 
         if devin_discovery:
-            print(
-                "\n[devin-capture] Complete this checklist before stopping:\n"
-                "  1. Sign in if needed.\n"
-                "  2. In a NEW session, attach a small PNG/JPEG and send it with "
-                "a short prompt.\n"
-                "  3. Attach a second small image in the same session and send a "
-                "follow-up.\n"
-                "  4. Open account/settings/usage/billing pages and wait for each "
-                "one to load.\n"
-                "  5. Open any quota/credits popover once.\n"
-                "Image bytes and credentials are excluded; multipart metadata, "
-                "numeric quota fields, and response shapes are retained.\n"
-            )
-
-        print(
-            "\n[capture] Browser is open. Log in if needed (GitHub OAuth pop-ups\n"
-            "          and redirects are fine — finish the login by hand), then\n"
-            "          send a few messages: a new conversation, a follow-up, and\n"
-            "          optionally toggle any modes the site offers. Capturing in\n"
-            "          the background across all tabs...\n"
-        )
+            print(build_checklist("devin"))
+        elif adapter_discovery:
+            print(build_checklist("adapter"))
+        else:
+            print(build_checklist("generic"))
+        if devin_discovery or adapter_discovery:
+            print(build_checklist("generic"))
 
         stop = asyncio.Event()
 
@@ -1083,6 +1194,14 @@ def main() -> None:
         help="Capture Devin image-upload and account quota/usage traffic. Adds "
         "focused URL filters and prints a browser checklist.",
     )
+    parser.add_argument(
+        "--adapter-discovery",
+        action="store_true",
+        dest="adapter_discovery",
+        help="Broaden URL filters and print a full checklist so one session "
+        "captures the whole adapter surface (new conversation, send params, "
+        "model switch, image upload, regenerate/stop, rename, delete).",
+    )
     args = parser.parse_args()
 
     if async_playwright is None:
@@ -1095,7 +1214,9 @@ def main() -> None:
         parser.error("--url is required unless --devin-discovery is used")
     url = args.url or "https://app.devin.ai/"
 
-    if args.devin_discovery and args.name == "webchat":
+    if args.adapter_discovery and args.name == "webchat":
+        args.name = "adapter_discovery"
+    elif args.devin_discovery and args.name == "webchat":
         args.name = "devin_discovery"
     out_path = args.out or Path(__file__).with_name(f"{args.name}_capture.jsonl")
     if out_path.exists() and not args.append:
@@ -1103,13 +1224,21 @@ def main() -> None:
             f"output already exists: {out_path}. Choose a new --out/--name, "
             "or pass --append explicitly."
         )
-    default_profile_name = "devin" if args.devin_discovery else args.name
+    default_profile_name = (
+        "adapter_discovery"
+        if args.adapter_discovery
+        else "devin"
+        if args.devin_discovery
+        else args.name
+    )
     profile_dir = args.profile_dir or (
         Path.home() / ".freeapi" / "profiles" / default_profile_name
     )
     filters = list(DEFAULT_URL_FILTERS)
     if args.devin_discovery:
         filters.extend(DEVIN_DISCOVERY_FILTERS)
+    if args.adapter_discovery:
+        filters.extend(ADAPTER_DISCOVERY_FILTERS)
     if args.url_filters:
         filters.extend(args.url_filters)
     filters = list(dict.fromkeys(filters))
@@ -1122,6 +1251,7 @@ def main() -> None:
             filters,
             args.all,
             devin_discovery=args.devin_discovery,
+            adapter_discovery=args.adapter_discovery,
         )
     )
 
