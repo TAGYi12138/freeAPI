@@ -373,8 +373,9 @@ OpenAI SDK 和 LangChain 的隐式重试。可通过 `--delay`、`--retries` 和
 - 参数（extra_body）：`enable_thinking` 仅对 `MiniMax-M3` 生效，开启后走
   `thinking` variant，思考过程在 `reasoning_content` 返回；M2.7 系列思考由
   服务端强制开启。采样类参数（temperature 等）网页版不支持，会被忽略。
-- 适配器复用网页自身登录态：改写请求体里的模型字段、监听消息 SSE 流；停止生成
-  调用同源 `session/{id}/abort`，请求结束后尽力删除临时会话
+- 适配器复用网页自身登录态：遵循网页当前选中的模型（默认 MiniMax-M3）并监听消息
+  SSE 流；通过 API 的模型/深度思考切换尚未接入。停止生成调用同源 `session/{id}/abort`，
+  请求结束后尽力删除临时会话
   （`DELETE session/{id}`），避免侧边栏被塞满。图片走网页自带的上传流程。
 - 这是依赖私有网页协议的实验性适配器，页面协议变化后可能失效。
 

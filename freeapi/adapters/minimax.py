@@ -2,15 +2,17 @@
 
 MiniMax streams incremental ``agent_message_chunk`` SSE events, while the
 final ``agent_message`` event contains the complete answer. The page's own
-request code is retained for session creation, uploads, and UI state; this
-adapter only mutates the model fields and tees the message stream.
+request code is retained for session creation, uploads, UI state, and signed
+request bytes; this adapter only tees the message stream.
+
+Model selection currently follows the web UI (MiniMax-M3 by default).
+UI model/deep-thinking controls will be wired in a later change.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-import re
 import tempfile
 import time
 from pathlib import Path
@@ -63,8 +65,6 @@ NEW_CHAT_SELECTORS = [
 # Best-effort selectors/keywords; live site tuning may be needed because this
 # experimental adapter was reverse-engineered from packet captures.
 LOGIN_KEYWORDS = ["登录", "扫码", "验证码", "sign in", "log in"]
-SESSION_RE = re.compile(r"/session/(\d+)/message(?:[/?#]|$)")
-
 MINIMAX_HOOK_JS = r"""
 () => {
   if (window.__freeapiMinimaxHook) return;
@@ -76,10 +76,6 @@ MINIMAX_HOOK_JS = r"""
   const messageUrl = (url) => {
     const path = String(url || '').split('?')[0];
     return path.includes('/session/') && path.endsWith('/message');
-  };
-  const createUrl = (url) => {
-    const path = String(url || '').split('?')[0];
-    return path.includes('/agent/') && path.endsWith('/session');
   };
   const learnHeaders = (source) => {
     try {
@@ -98,25 +94,6 @@ MINIMAX_HOOK_JS = r"""
     const rec = { raw: '', done: false, startedAt: Date.now() };
     state.streams.push(rec);
     return rec;
-  };
-  const mutate = (url, body) => {
-    const params = window.__freeapiMinimaxParams;
-    if (!params || typeof body !== 'string') return body;
-    try {
-      const value = JSON.parse(body);
-      if (messageUrl(url)) {
-        value.model = {
-          provider_id: 'minimax',
-          model_id: params.model_id,
-          variant: params.variant,
-        };
-      } else if (createUrl(url)) {
-        value.model = 'minimax/' + params.model_id;
-      }
-      return JSON.stringify(value);
-    } catch (e) {
-      return body;
-    }
   };
   const tee = (res) => {
     const rec = record();
@@ -152,9 +129,6 @@ MINIMAX_HOOK_JS = r"""
         if (input && typeof input !== 'string') learnHeaders(input.headers);
         if (init) learnHeaders(init.headers);
       } catch (e) {}
-      if (init && typeof init.body === 'string') {
-        init = Object.assign({}, init, {body: mutate(url, init.body)});
-      }
       const response = await nativeFetch.apply(this, arguments);
       return messageUrl(url) ? tee(response) : response;
     };
@@ -178,7 +152,7 @@ MINIMAX_HOOK_JS = r"""
     XHR.prototype.send = function (body) {
       const url = this.__freeapiMinimaxUrl || '';
       learnUrl(url);
-      if (!messageUrl(url)) return sendOrig.call(this, mutate(url, body));
+      if (!messageUrl(url)) return sendOrig.call(this, body);
       const rec = record();
       const grab = () => {
         try {
@@ -191,7 +165,7 @@ MINIMAX_HOOK_JS = r"""
       this.addEventListener('load', finish);
       this.addEventListener('error', finish);
       this.addEventListener('abort', finish);
-      return sendOrig.call(this, mutate(url, body));
+      return sendOrig.call(this, body);
     };
   }
 }
@@ -393,10 +367,6 @@ class MinimaxAdapter(ProviderAdapter):
         textarea = await self.wait_for_input(page, timeout_s=30.0)
         await page.evaluate(MINIMAX_HOOK_JS)
         self._sse_baseline = await page.evaluate(_SSE_COUNT_JS)
-        await page.evaluate(
-            "(p) => { window.__freeapiMinimaxParams = p; }",
-            model_param or {},
-        )
         await textarea.click()
         await textarea.fill(text)
         if images:
