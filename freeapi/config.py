@@ -89,7 +89,7 @@ MAX_QUEUE_SIZE = 16
 
 # Routing order for multi-adapter serving: bailian last because it accepts
 # any model id (catch-all).
-ALL_ADAPTERS = ["deepseek", "glm", "devin", "bailian"]
+ALL_ADAPTERS = ["deepseek", "glm", "devin", "minimax", "bailian"]
 
 
 @dataclass

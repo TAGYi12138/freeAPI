@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.2
+
+- Added the MiniMax private-web adapter (agent.minimaxi.com) with MiniMax-M3 / MiniMax-M2.7 / MiniMax-M2.7-highspeed, switchable deep thinking on M3, image input, in-flight cancel via `session/{id}/abort` and temporary-session cleanup.
+- Extended the packet-capture script with an `--adapter-discovery` mode that captures every endpoint needed to onboard a new web-chat model in one pass.
+
 ## 0.3.1
 
 - Account IDs are now fixed to the supplied GitHub username (or email local-part); duplicates receive a server-generated `YYYYMMDD-HHMMSS` suffix instead of numeric aliases.

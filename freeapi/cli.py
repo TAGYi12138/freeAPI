@@ -33,8 +33,8 @@ def main(argv: list[str] | None = None) -> int:
         "--adapter",
         default="all",
         help="adapter(s) to serve: all (default), a single one "
-        "(deepseek / bailian / glm / devin) or a comma-separated list; requests are "
-        "routed by model name",
+        "(deepseek / bailian / glm / devin / minimax) or a comma-separated "
+        "list; requests are routed by model name",
     )
     serve.add_argument(
         "--model",
@@ -74,7 +74,8 @@ def main(argv: list[str] | None = None) -> int:
     open_cmd.add_argument(
         "--adapter",
         default="deepseek",
-        help="provider adapter whose page to open (deepseek / bailian / glm / devin)",
+        help="provider adapter whose page to open "
+        "(deepseek / bailian / glm / devin / minimax)",
     )
     open_cmd.add_argument(
         "--profile",
