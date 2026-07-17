@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.7
+
+- MiniMax now deletes temporary conversations through the web UI because the signed DELETE API cannot be replicated; only the active conversation is removed.
+
 ## 0.3.6
 
 - Fixed MiniMax image messages not being sent by submitting via the dedicated send button instead of Enter.

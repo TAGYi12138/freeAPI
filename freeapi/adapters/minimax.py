@@ -53,6 +53,12 @@ INPUT_SELECTORS = [
 FILE_INPUT_SELECTOR = 'input[type="file"]'
 AGENT_TEAM_SELECTOR = 'button[data-testid="agent-team-toggle"]'
 SEND_BUTTON_SELECTOR = 'div[data-testid="send-button"]'
+ACTIVE_CONVERSATION_SELECTOR = '[class*="bg_grouped_tertiary_elevated"]'
+DELETE_TRIGGER_SELECTOR = 'button.ant-dropdown-trigger'
+DELETE_MENU_SELECTOR = 'li.ant-dropdown-menu-item:has-text("删除")'
+DELETE_CONFIRM_SELECTOR = (
+    'button[class*="bg_interaction_danger"]:has-text("删除")'
+)
 STOP_SELECTORS = [
     '[class*="stop" i]',
     'button:has-text("停止")',
@@ -211,26 +217,6 @@ async () => {
   }
 }
 """
-
-_DELETE_JS = """
-async () => {
-  const state = window.__freeapiMinimax || {};
-  if (!state.sessionId) return false;
-  const headers = {};
-  if (state.auth) headers.Authorization = state.auth;
-  try {
-    const response = await fetch(
-      '/archon/api/v1/session/' + state.sessionId,
-      {method: 'DELETE', headers, credentials: 'include'}
-    );
-    const data = await response.json();
-    return !!data && !!data.success;
-  } catch (e) {
-    return false;
-  }
-}
-"""
-
 
 def parse_minimax_sse(raw: str) -> tuple[str, str, bool]:
     """Return cumulative ``(reasoning, answer, finished)`` from MiniMax SSE."""
@@ -553,7 +539,30 @@ class MinimaxAdapter(ProviderAdapter):
 
     async def cleanup_conversation(self, page: Page) -> None:
         try:
-            await page.evaluate(_DELETE_JS)
+            active = page.locator(ACTIVE_CONVERSATION_SELECTOR).first
+            if await active.count() == 0:
+                return
+            row = active
+            trigger = row.locator(DELETE_TRIGGER_SELECTOR).first
+            if await trigger.count() == 0:
+                row = active.locator("xpath=..")
+                trigger = row.locator(DELETE_TRIGGER_SELECTOR).first
+            if await trigger.count() == 0:
+                return
+            await row.hover()
+            await asyncio.sleep(0.2)
+            await trigger.click()
+            await asyncio.sleep(0.3)
+            delete_item = page.locator(DELETE_MENU_SELECTOR).first
+            if await delete_item.count() == 0:
+                return
+            await delete_item.click()
+            await asyncio.sleep(0.3)
+            confirm = page.locator(DELETE_CONFIRM_SELECTOR).first
+            if await confirm.count() == 0:
+                return
+            await confirm.click()
+            await asyncio.sleep(0.5)
         except Exception:
             pass
 
