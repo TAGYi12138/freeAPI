@@ -575,12 +575,71 @@ function addMessage(role, text = "") {
   const bubble = document.createElement("div"); bubble.className = "bubble";
   const label = document.createElement("div"); label.className = "message-role"; label.textContent = role === "user" ? "用户" : "助手";
   const reasoning = document.createElement("div"); reasoning.className = "reasoning"; reasoning.hidden = true;
-  const content = document.createElement("div"); content.textContent = text;
+  const content = document.createElement("div"); content.className = "md"; if (role === "user") content.textContent = text; else content.innerHTML = renderMarkdown(text);
   bubble.append(label, reasoning, content); wrapper.append(bubble); messages.append(wrapper); messages.scrollTop = messages.scrollHeight;
   return { wrapper, content, reasoning };
 }
 
 function setReasoning(target, text) { target.hidden = !text; target.textContent = text ? `思考\n${text}` : ""; }
+
+function escapeHtml(text) {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function renderInline(text) {
+  const codes = [];
+  let out = text.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
+  out = out
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/__([^_]+)__/g, "<strong>$1</strong>")
+    .replace(/(^|[^*])\*(?!\s)([^*]+?)\*/g, "$1<em>$2</em>")
+    .replace(/~~([^~]+)~~/g, "<del>$1</del>")
+    .replace(/\[([^\]]+)\]\((https?:[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  return out.replace(/\u0000(\d+)\u0000/g, (_, n) => `<code>${codes[n]}</code>`);
+}
+
+const _MD_SPECIAL = /^(#{1,6}\s+|```|\s*[-*+]\s+|\s*\d+\.\s+|&gt;\s?|\s*(-{3,}|\*{3,}|_{3,})\s*$)/;
+
+function renderMarkdown(src) {
+  const lines = escapeHtml(src).split("\n");
+  const blocks = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const fence = line.match(/^```(\w*)\s*$/);
+    if (fence) {
+      const code = []; i++;
+      while (i < lines.length && !/^```\s*$/.test(lines[i])) { code.push(lines[i]); i++; }
+      i++;
+      blocks.push(`<pre><code>${code.join("\n")}</code></pre>`); continue;
+    }
+    const heading = line.match(/^(#{1,6})\s+(.*)$/);
+    if (heading) { const lvl = heading[1].length; blocks.push(`<h${lvl}>${renderInline(heading[2])}</h${lvl}>`); i++; continue; }
+    if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { blocks.push("<hr>"); i++; continue; }
+    if (/^&gt;\s?/.test(line)) {
+      const quote = [];
+      while (i < lines.length && /^&gt;\s?/.test(lines[i])) { quote.push(lines[i].replace(/^&gt;\s?/, "")); i++; }
+      blocks.push(`<blockquote>${renderInline(quote.join("<br>"))}</blockquote>`); continue;
+    }
+    if (/^\s*[-*+]\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) { items.push(`<li>${renderInline(lines[i].replace(/^\s*[-*+]\s+/, ""))}</li>`); i++; }
+      blocks.push(`<ul>${items.join("")}</ul>`); continue;
+    }
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) { items.push(`<li>${renderInline(lines[i].replace(/^\s*\d+\.\s+/, ""))}</li>`); i++; }
+      blocks.push(`<ol>${items.join("")}</ol>`); continue;
+    }
+    if (/^\s*$/.test(line)) { i++; continue; }
+    const para = [];
+    while (i < lines.length && !/^\s*$/.test(lines[i]) && !_MD_SPECIAL.test(lines[i])) { para.push(lines[i]); i++; }
+    blocks.push(`<p>${renderInline(para.join("<br>"))}</p>`);
+  }
+  return blocks.join("");
+}
+
+function setMarkdown(target, text) { target.content.innerHTML = renderMarkdown(text); }
 
 async function filesToDataUrls(files) {
   return Promise.all([...files].slice(0, 8).map((file) => new Promise((resolve, reject) => {
@@ -631,13 +690,13 @@ async function sendChat() {
           const payload = line.slice(5).trim(); if (!payload || payload === "[DONE]") continue;
           const event = JSON.parse(payload); if (event.error) throw new Error(event.error.message || event.error.type);
           const delta = event.choices?.[0]?.delta || {};
-          if (delta.content) { answer += delta.content; target.content.textContent = answer; }
+          if (delta.content) { answer += delta.content; setMarkdown(target, answer); }
           if (delta.reasoning_content) { reasoning += delta.reasoning_content; setReasoning(target.reasoning, reasoning); }
           $("messages").scrollTop = $("messages").scrollHeight;
         }
       }
     } else {
-      const data = await response.json(); const message = data.choices?.[0]?.message || {}; answer = message.content || ""; reasoning = message.reasoning_content || ""; target.content.textContent = answer; setReasoning(target.reasoning, reasoning);
+      const data = await response.json(); const message = data.choices?.[0]?.message || {}; answer = message.content || ""; reasoning = message.reasoning_content || ""; setMarkdown(target, answer); setReasoning(target.reasoning, reasoning);
     }
     state.history.push({ role: "user", content: text || "请分析图片" }, { role: "assistant", content: answer });
     $("requestMeta").textContent = `${body.model}${selectedAccount ? ` · 账号 ${selectedAccount}` : ""} · ${((performance.now() - started) / 1000).toFixed(1)}s · ${body.stream ? "流式" : "非流式"}`;
@@ -645,6 +704,7 @@ async function sendChat() {
     setTimeout(() => { loadOverview(); }, 500);
   } catch (error) {
     target.content.textContent = `请求失败：${error.message}`; target.content.className = "error-text"; toast(error.message, true);
+
   } finally { button.disabled = false; input.disabled = false; input.focus(); }
 }
 
