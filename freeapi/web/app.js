@@ -63,6 +63,7 @@ function showPage(name) {
   if (name === "compat") prepareCompatSelectors();
   if (name === "exceptions") loadExceptions();
   if (name === "keys") loadKeys();
+  if (name === "apiusage") renderApiUsage();
   if (name === "routing") loadRouting();
   if (name === "system") loadSystem();
   if (name === "logs") startLogStream(); else stopLogStream();
@@ -838,6 +839,65 @@ async function rotateKey(id) {
 }
 async function deleteKey(id) { if (!window.confirm("删除后使用该 Key 的客户端会立即失去访问权限。确定删除吗？")) return; try { await api(`/v1/admin/api-keys/${encodeURIComponent(id)}`, { method: "DELETE" }); await loadKeys(); } catch (error) { toast(error.message, true); } }
 
+async function renderApiUsage() {
+  if (!state.models.length) { try { await loadModels(); } catch { /* toast already shown */ } }
+  const baseUrl = `${location.origin}/v1`;
+  const sample = state.models.find((m) => m.id.startsWith("devin"))?.id || state.models[0]?.id || "devin-normal";
+  $("apiBaseUrl").textContent = baseUrl;
+  const metrics = $("apiUsageMetrics"); metrics.replaceChildren(
+    metric("Base URL", location.host, "OpenAI 兼容根路径 /v1", "accent"),
+    metric("可用模型", state.models.length, "见下方列表"),
+    metric("鉴权方式", "Bearer Key", "在 API Keys 页创建")
+  );
+  const curlChat = `curl ${baseUrl}/chat/completions \\
+  -H "Authorization: Bearer $FREEAPI_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "model": "${sample}",
+    "messages": [{"role": "user", "content": "你好"}]
+  }'`;
+  const curlStream = `curl -N ${baseUrl}/chat/completions \\
+  -H "Authorization: Bearer $FREEAPI_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "model": "${sample}",
+    "stream": true,
+    "messages": [{"role": "user", "content": "写一首短诗"}]
+  }'`;
+  const pythonSdk = `from openai import OpenAI
+
+client = OpenAI(
+    base_url="${baseUrl}",
+    api_key="FREEAPI_KEY",  # 在 API Keys 页创建的 freeapi_ 开头的 Key
+)
+
+resp = client.chat.completions.create(
+    model="${sample}",
+    messages=[{"role": "user", "content": "你好"}],
+    stream=True,
+)
+for chunk in resp:
+    print(chunk.choices[0].delta.content or "", end="")`;
+  $("apiCurlChat").textContent = curlChat;
+  $("apiCurlStream").textContent = curlStream;
+  $("apiPythonSdk").textContent = pythonSdk;
+  const tbody = $("apiModelsTable"); tbody.replaceChildren();
+  if (!state.models.length) { const tr = document.createElement("tr"); const td = document.createElement("td"); td.colSpan = 3; td.className = "muted"; td.textContent = "暂无模型；请确认已挂载适配器"; tr.append(td); tbody.append(tr); }
+  state.models.forEach((model) => {
+    const tr = document.createElement("tr");
+    const id = document.createElement("td"); id.className = "mono"; id.textContent = model.id; tr.append(id);
+    const owner = document.createElement("td"); owner.append(badge(model.owned_by.replace("freeapi/", ""))); tr.append(owner);
+    const act = document.createElement("td"); const copy = document.createElement("button"); copy.textContent = "复制 id"; copy.addEventListener("click", async () => { try { await navigator.clipboard.writeText(model.id); toast(`已复制 ${model.id}`); } catch { toast("浏览器未允许访问剪贴板", true); } }); act.append(copy); tr.append(act);
+    tbody.append(tr);
+  });
+}
+
+async function copyApiSnippet(targetId) {
+  const el = $(targetId); if (!el) return;
+  try { await navigator.clipboard.writeText(el.textContent || ""); toast("已复制到剪贴板"); }
+  catch { toast("浏览器未允许访问剪贴板", true); }
+}
+
 async function loadRouting() {
   try { const data = await api("/v1/admin/model-routing"); $("routingDefault").value = data.default_model || ""; $("routingAliases").value = JSON.stringify(data.aliases || {}, null, 2); $("routingFallbacks").value = JSON.stringify(data.fallbacks || {}, null, 2); }
   catch (error) { toast(error.message, true); }
@@ -909,6 +969,8 @@ $("logLevel").addEventListener("change", () => startLogStream(true));
 $("savePoolConfig").addEventListener("click", updatePoolConfig);
 $("refreshKeys").addEventListener("click", loadKeys);
 $("createKey").addEventListener("click", createKey);
+$("refreshApiUsage").addEventListener("click", renderApiUsage);
+document.querySelectorAll(".api-copy").forEach((el) => el.addEventListener("click", () => copyApiSnippet(el.dataset.copyTarget)));
 $("saveRouting").addEventListener("click", saveRouting);
 $("refreshSystem").addEventListener("click", loadSystem);
 $("backupDatabase").addEventListener("click", backupDatabase);

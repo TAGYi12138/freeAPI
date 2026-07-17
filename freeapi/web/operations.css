@@ -54,6 +54,12 @@
 .timeline-event:last-child { border-left-color: transparent; }
 .timeline-event b { font-size: 12px; }
 .timeline-event span { display: block; color: var(--dim); font-size: 11px; margin-top: 2px; }
+.api-code { margin: 0; padding: 14px; border: 1px solid var(--border); border-radius: 8px; background: #09090b; font: 12px/1.6 var(--mono); color: var(--text); white-space: pre; overflow-x: auto; user-select: all; }
+.api-copy-row { display: flex; align-items: center; gap: 8px; margin-top: 5px; }
+.api-inline { flex: 1; padding: 9px 12px; border: 1px solid var(--border); border-radius: 7px; background: #09090b; font: 12px/1.5 var(--mono); overflow-wrap: anywhere; user-select: all; }
+.api-copy { padding: 6px 10px; font-size: 12px; white-space: nowrap; }
+code { font-family: var(--mono); font-size: 12px; background: var(--surface3); padding: 1px 5px; border-radius: 4px; }
+.api-code code, .api-inline code { background: none; padding: 0; }
 .empty.compact { min-height: 220px; }
 .compat-plan-list { display: flex; flex-direction: column; gap: 8px; }
 .compat-plan-item { padding: 9px 11px; background: var(--surface2); border: 1px solid var(--border); border-radius: 7px; display: flex; justify-content: space-between; }
