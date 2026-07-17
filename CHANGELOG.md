@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.5
+
+- MiniMax now disables “Agent 团队” before sending so API calls use the plain single-model path.
+
 ## 0.3.4
 
 - Fixed MiniMax empty replies caused by request-body rewriting invalidating request signatures; requests are now left untouched and use the UI-selected model (default MiniMax-M3), with UI model switching pending.

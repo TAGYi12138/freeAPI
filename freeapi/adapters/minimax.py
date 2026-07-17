@@ -51,6 +51,7 @@ INPUT_SELECTORS = [
     'div[contenteditable="true"]',
 ]
 FILE_INPUT_SELECTOR = 'input[type="file"]'
+AGENT_TEAM_SELECTOR = 'button[data-testid="agent-team-toggle"]'
 STOP_SELECTORS = [
     '[class*="stop" i]',
     'button:has-text("停止")',
@@ -355,6 +356,17 @@ class MinimaxAdapter(ProviderAdapter):
         await asyncio.sleep(0.5)
         return True
 
+    async def _disable_agent_team(self, page: Page) -> None:
+        try:
+            toggle = page.locator(AGENT_TEAM_SELECTOR).first
+            if await toggle.count() == 0:
+                return
+            if await toggle.get_attribute("aria-checked") != "true":
+                return
+            await toggle.click()
+        except Exception:
+            pass
+
     async def send_message(
         self,
         page: Page,
@@ -371,6 +383,7 @@ class MinimaxAdapter(ProviderAdapter):
         await textarea.fill(text)
         if images:
             await self._upload_images(page, images)
+        await self._disable_agent_team(page)
         await textarea.press("Enter")
         if await self._wait_input_cleared(textarea, timeout_s=4.0):
             return

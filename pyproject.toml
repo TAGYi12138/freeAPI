@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "freeapi"
-version = "0.3.4"
+version = "0.3.5"
 description = "Local, user-controlled browser automation gateway (Python implementation)."
 requires-python = ">=3.10"
 dependencies = [
