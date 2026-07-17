@@ -191,7 +191,7 @@ def test_schema_migration_upgrades_legacy_api_key_table(tmp_path):
     columns = {
         row["name"] for row in store._conn.execute("PRAGMA table_info(api_keys)")
     }
-    assert store.schema_version() == 5
+    assert store.schema_version() == 6
     assert {"rate_limit_per_minute", "daily_limit"}.issubset(columns)
 
 

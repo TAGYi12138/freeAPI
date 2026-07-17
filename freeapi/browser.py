@@ -98,6 +98,13 @@ class BrowserController:
             return self._page
         return None
 
+    @property
+    def pages(self) -> list[Page]:
+        """Return all live pages in this account's persistent context."""
+        if self._context is None:
+            return []
+        return [page for page in self._context.pages if not page.is_closed()]
+
     def adopt(self, page: Page) -> None:
         """Make ``page`` the stable working page returned by :meth:`page`."""
         self._page = page

@@ -256,6 +256,29 @@ class Worker:
                 )
             return await self.adapter.inspect_readiness(page)
 
+    async def assisted_login(
+        self,
+        credentials: Any,
+        update: Any,
+        cancel_event: asyncio.Event,
+        *,
+        timeout_s: float = 300.0,
+    ) -> str:
+        """Run provider-specific assisted login without racing normal jobs."""
+        if self.adapter.adapter_id != "devin":
+            raise ValueError("assisted login is only available for Devin")
+        from .devin_login import run_assisted_login
+
+        async with self._browser_operation_lock:
+            return await run_assisted_login(
+                self.browser,
+                self.adapter,
+                credentials,
+                update,
+                cancel_event,
+                timeout_s=timeout_s,
+            )
+
     async def _converse(self, job: Job, page: Any) -> None:
         settings = self.settings
         if not await self.adapter.detect_page(page):

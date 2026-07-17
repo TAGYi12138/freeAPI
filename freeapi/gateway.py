@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 from starlette.background import BackgroundTask, BackgroundTasks
 
 from . import __version__
@@ -33,6 +33,14 @@ from .config import (
     validate_account_alias,
 )
 from .dashboard_logs import install_dashboard_logging
+from .credentials import (
+    CredentialError,
+    CredentialVault,
+    DevinCredentials,
+    mask_username,
+    normalize_totp_secret,
+)
+from .dashboard_logs import redact_log_message
 from .openai_compat import (
     MAX_IMAGES_PER_REQUEST,
     RETRY_INSTRUCTION,
@@ -128,6 +136,14 @@ class DevinAccountCreateRequest(BaseModel):
     id: str = Field(min_length=1, max_length=32)
 
 
+class DevinLoginRequest(BaseModel):
+    username: str | None = Field(default=None, max_length=254)
+    password: SecretStr | None = Field(default=None, max_length=1024)
+    totp_secret: SecretStr | None = Field(default=None, max_length=512)
+    remember: bool = False
+    timeout_s: float = Field(default=300.0, ge=30.0, le=900.0)
+
+
 class LogPersistenceRequest(BaseModel):
     enabled: bool = True
     retention_days: int = Field(default=7, ge=1, le=90)
@@ -175,6 +191,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     }:
         raise ValueError(f"unsupported Devin pool strategy: {settings.devin_pool_strategy}")
     store = Store(settings.db_path)
+    credential_vault = CredentialVault(store)
     store.reset_active_api_keys()
     started_at = time.time()
     model_aliases = store.get_setting("models.aliases", {})
@@ -284,6 +301,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     devin_round_robin_index = 0
     devin_usage_cache: dict[str, tuple[float, dict[str, Any]]] = {}
     devin_account_health: dict[str, dict[str, Any]] = {}
+    devin_login_states: dict[str, dict[str, Any]] = {}
+    devin_login_tasks: dict[str, asyncio.Task[str]] = {}
+    devin_login_cancels: dict[str, asyncio.Event] = {}
     for account in devin_account_workers:
         default_health = {
             "enabled": True,
@@ -299,12 +319,73 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         devin_account_health[account] = {**default_health, **saved}
         if low_balance_threshold <= 0:
             devin_account_health[account]["quota_blocked"] = False
+        devin_login_states[account] = {
+            "phase": "idle",
+            "message": "尚未启动辅助登录",
+            "requires_human": False,
+            "started_at": None,
+            "updated_at": None,
+            "finished_at": None,
+            "username_hint": credential_vault.metadata(account)["username_hint"],
+        }
     if devin_account_workers:
         store.set_setting("devin.accounts", list(devin_account_workers))
 
     def _persist_account_health(account: str) -> None:
         if account in devin_account_health:
             store.set_devin_account_state(account, devin_account_health[account])
+
+    def _login_task_running(account: str) -> bool:
+        task = devin_login_tasks.get(account)
+        return task is not None and not task.done()
+
+    def _set_login_state(
+        account: str, phase: str, message: str, requires_human: bool
+    ) -> None:
+        now = time.time()
+        previous = devin_login_states.get(account, {})
+        started_at = previous.get("started_at")
+        if phase == "starting" or started_at is None:
+            started_at = now
+        finished_at = (
+            now
+            if phase in {
+                "authenticated",
+                "cancelled",
+                "failed",
+                "human_action_required",
+            }
+            else None
+        )
+        devin_login_states[account] = {
+            "phase": phase,
+            "message": message[:500],
+            "requires_human": requires_human,
+            "started_at": started_at,
+            "updated_at": now,
+            "finished_at": finished_at,
+            "username_hint": previous.get("username_hint", ""),
+        }
+
+    def _login_snapshot(account: str) -> dict[str, Any]:
+        state = devin_login_states.get(
+            account,
+            {
+                "phase": "idle",
+                "message": "尚未启动辅助登录",
+                "requires_human": False,
+                "started_at": None,
+                "updated_at": None,
+                "finished_at": None,
+                "username_hint": "",
+            },
+        )
+        credentials = credential_vault.metadata(account)
+        return {
+            **state,
+            "running": _login_task_running(account),
+            "credentials": credentials,
+        }
 
     def _requested_account(request: Request) -> str:
         return request.headers.get("x-freeapi-account", "").strip()
@@ -587,6 +668,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            for cancel in devin_login_cancels.values():
+                cancel.set()
+            active_logins = [task for task in devin_login_tasks.values() if not task.done()]
+            if active_logins:
+                await asyncio.gather(*active_logins, return_exceptions=True)
             if monitor_task is not None:
                 monitor_task.cancel()
                 try:
@@ -624,6 +710,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.keyed_browsers = keyed_browsers
     app.state.devin_account_workers = devin_account_workers
     app.state.devin_account_health = devin_account_health
+    app.state.devin_login_states = devin_login_states
+    app.state.credential_vault = credential_vault
     app.state.dashboard_logs = dashboard_logs
     app.state.store = store
     app.mount("/assets", StaticFiles(directory=_WEB_DIR), name="web-assets")
@@ -1314,6 +1402,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             else None
                         ),
                     ),
+                    "login": _login_snapshot(account),
                 }
                 for account, account_worker in devin_account_workers.items()
             ],
@@ -1361,6 +1450,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }
         if low_balance_threshold <= 0:
             devin_account_health[account]["quota_blocked"] = False
+        devin_login_states[account] = {
+            "phase": "idle",
+            "message": "尚未启动辅助登录",
+            "requires_human": False,
+            "started_at": None,
+            "updated_at": None,
+            "finished_at": None,
+            "username_hint": credential_vault.metadata(account)["username_hint"],
+        }
         account_worker.start()
         store.set_setting("devin.accounts", list(devin_account_workers))
         gateway_logger.info("Devin account added: %s", account)
@@ -1384,6 +1482,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         _validate_devin_account(account)
         if _account_has_active_jobs(account):
             raise HTTPException(status_code=409, detail="account has an active request")
+        if _login_task_running(account):
+            raise HTTPException(status_code=409, detail="account has an active login task")
         await devin_account_browsers[account].stop()
         return {"account": account, "browser": "stopped"}
 
@@ -1397,6 +1497,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=409, detail="cannot remove the last Devin account")
         if _account_has_active_jobs(account):
             raise HTTPException(status_code=409, detail="account has an active request")
+        if _login_task_running(account):
+            raise HTTPException(status_code=409, detail="account has an active login task")
         controller = devin_account_browsers[account]
         await account_worker.stop()
         await controller.stop()
@@ -1408,7 +1510,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         devin_account_workers.pop(account, None)
         devin_account_browsers.pop(account, None)
         devin_account_health.pop(account, None)
+        devin_login_states.pop(account, None)
+        devin_login_tasks.pop(account, None)
+        devin_login_cancels.pop(account, None)
         devin_usage_cache.pop(account, None)
+        credentials_deleted = credential_vault.delete(account)
         if workers.get("devin") is account_worker:
             replacement_account = next(iter(devin_account_workers))
             workers["devin"] = devin_account_workers[replacement_account]
@@ -1423,6 +1529,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "removed": True,
             "profile_preserved": True,
             "profile": str(controller.profile_dir),
+            "credentials_deleted": credentials_deleted,
         }
 
     @app.get(
@@ -1516,6 +1623,157 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if readiness == "ready":
             _record_account_success(account)
         return {"account": account, "browser": "running", "page": readiness}
+
+    @app.get(
+        "/v1/providers/devin/accounts/{account}/login",
+        dependencies=[Depends(require_token)],
+    )
+    async def get_devin_login(account: str) -> dict[str, Any]:
+        try:
+            account = validate_account_alias(account)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        _validate_devin_account(account)
+        return {"account": account, **_login_snapshot(account)}
+
+    @app.post(
+        "/v1/providers/devin/accounts/{account}/login",
+        dependencies=[Depends(require_token)],
+        status_code=202,
+    )
+    async def start_devin_login(
+        account: str, body: DevinLoginRequest
+    ) -> dict[str, Any]:
+        try:
+            account = validate_account_alias(account)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        account_worker = _validate_devin_account(account)
+        if _account_has_active_jobs(account):
+            raise HTTPException(status_code=409, detail="account has an active request")
+        if _login_task_running(account):
+            raise HTTPException(status_code=409, detail="login task is already running")
+
+        username = (body.username or "").strip()
+        password = body.password.get_secret_value() if body.password is not None else ""
+        totp_secret = (
+            body.totp_secret.get_secret_value()
+            if body.totp_secret is not None
+            else ""
+        )
+        credentials: DevinCredentials | None = None
+        try:
+            if username or password:
+                if not username or not password:
+                    raise CredentialError(
+                        "GitHub username and password must be provided together"
+                    )
+                credentials = DevinCredentials(
+                    username=username,
+                    password=password,
+                    totp_secret=normalize_totp_secret(totp_secret),
+                )
+            else:
+                credentials = credential_vault.load(account)
+                if credentials is not None and totp_secret:
+                    credentials.totp_secret = normalize_totp_secret(totp_secret)
+            if body.remember:
+                if credentials is None:
+                    raise CredentialError(
+                        "credentials are required when remember is enabled"
+                    )
+                credential_vault.save(account, credentials)
+        except CredentialError as error:
+            raise HTTPException(
+                status_code=409,
+                detail={"error_kind": "credential_error", "message": str(error)},
+            ) from error
+
+        hint = mask_username(credentials.username) if credentials else ""
+        devin_login_states[account] = {
+            "phase": "starting",
+            "message": "辅助登录任务正在启动",
+            "requires_human": False,
+            "started_at": time.time(),
+            "updated_at": time.time(),
+            "finished_at": None,
+            "username_hint": hint,
+        }
+        cancel_event = asyncio.Event()
+        devin_login_cancels[account] = cancel_event
+
+        def update(phase: str, message: str, requires_human: bool) -> None:
+            _set_login_state(account, phase, message, requires_human)
+
+        async def run_login() -> str:
+            try:
+                result = await account_worker.assisted_login(
+                    credentials,
+                    update,
+                    cancel_event,
+                    timeout_s=body.timeout_s,
+                )
+                if result == "authenticated":
+                    _record_account_success(account)
+                    gateway_logger.info("Devin account %s login succeeded", account)
+                return result
+            except asyncio.CancelledError:
+                update("cancelled", "登录任务已取消，浏览器保持打开", False)
+                raise
+            except Exception as error:  # noqa: BLE001
+                safe_message = redact_log_message(str(error))
+                update(
+                    "failed",
+                    f"辅助登录失败：{safe_message or type(error).__name__}",
+                    False,
+                )
+                gateway_logger.exception("Devin account %s assisted login failed", account)
+                return "failed"
+
+        task = asyncio.create_task(run_login(), name=f"devin-login-{account}")
+        devin_login_tasks[account] = task
+        gateway_logger.info(
+            "Devin account %s assisted login started (saved=%s)",
+            account,
+            body.remember,
+        )
+        return {"account": account, **_login_snapshot(account)}
+
+    @app.post(
+        "/v1/providers/devin/accounts/{account}/login/cancel",
+        dependencies=[Depends(require_token)],
+    )
+    async def cancel_devin_login(account: str) -> dict[str, Any]:
+        try:
+            account = validate_account_alias(account)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        _validate_devin_account(account)
+        if not _login_task_running(account):
+            raise HTTPException(status_code=409, detail="no active login task")
+        devin_login_cancels[account].set()
+        _set_login_state(account, "cancelling", "正在取消登录任务", False)
+        return {"account": account, **_login_snapshot(account)}
+
+    @app.delete(
+        "/v1/providers/devin/accounts/{account}/credentials",
+        dependencies=[Depends(require_token)],
+    )
+    async def delete_devin_login_credentials(account: str) -> dict[str, Any]:
+        try:
+            account = validate_account_alias(account)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        _validate_devin_account(account)
+        deleted = credential_vault.delete(account)
+        if account in devin_login_states:
+            devin_login_states[account]["username_hint"] = ""
+        gateway_logger.info("Devin account %s saved credentials deleted", account)
+        return {
+            "account": account,
+            "deleted": deleted,
+            "credentials": credential_vault.metadata(account),
+        }
 
     @app.patch(
         "/v1/providers/devin/accounts/{account}",

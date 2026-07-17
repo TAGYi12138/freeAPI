@@ -230,7 +230,7 @@ curl http://127.0.0.1:8765/v1/chat/completions \
 #### Devin 账号池
 
 每个账号别名使用独立 Chromium profile；网页 Bearer、Cookie 和组织信息不会暴露给
-API 调用方。先逐个登录，再启动账号池：
+API 调用方。可以逐个手工登录，再启动账号池：
 
 ```bash
 freeapi open --adapter devin --account main
@@ -255,6 +255,20 @@ freeapi serve --adapter devin \
 控制台可以在线添加、停止或移除 Devin 账号。移除会停止对应 Worker 和浏览器，但
 不会删除 Chromium Profile 或登录数据；使用启动参数明确声明的账号会在下次启动时
 重新加入账号池。
+
+控制台“Devin 账号池 → 辅助登录”也可以处理标准的 Devin → GitHub OAuth 登录流程：
+
+- 账号密码可只在一次后台任务的内存中使用；任务结束后不再保留。
+- Windows 上可选择使用当前用户绑定的 DPAPI 密文保存账号密码与 TOTP setup key。
+- TOTP 在本机按 RFC 6238 生成，不需要把动态验证码交给外部服务。
+- CAPTCHA、Passkey、GitHub Mobile、新设备验证、邮件验证码和组织 SSO 不会被绕过；
+  登录任务会进入“等待人工”状态，由账号所有者在可视浏览器中完成。
+- 自动提交密码最多一次，失败后转人工处理，避免连续重试触发 GitHub 锁定。
+- API 和控制台只显示脱敏用户名、阶段和时间，不会返回密码或 TOTP setup key。
+
+保存的 DPAPI 密文包含在 SQLite 备份中，但只能由保存它的同一 Windows 用户解密。
+将备份恢复到其他机器或其他 Windows 用户后，应删除旧密文并重新配置凭据。移除账号
+会保留 Chromium Profile，但删除该账号单独保存的辅助登录凭据。
 
 `smart` 会先排除停用、冷却、无法读取额度或余额为零的账号，再综合剩余额度、
 当前队列、连续失败次数、浏览器是否已启动和最近使用时间评分。评分只决定下一次
@@ -356,6 +370,9 @@ OpenAI SDK 和 LangChain 的隐式重试。可通过 `--delay`、`--retries` 和
 | `GET/PUT` | `/v1/providers/devin/pool/config` | 持久化账号池策略、余额阈值和检查周期 |
 | `POST` | `/v1/providers/devin/accounts/{account}/open` | 打开账号的可视浏览器 |
 | `PATCH` | `/v1/providers/devin/accounts/{account}` | 启停账号或解除冷却 |
+| `GET/POST` | `/v1/providers/devin/accounts/{account}/login` | 查询或启动辅助登录任务 |
+| `POST` | `/v1/providers/devin/accounts/{account}/login/cancel` | 取消辅助登录任务并保留浏览器 |
+| `DELETE` | `/v1/providers/devin/accounts/{account}/credentials` | 删除 DPAPI 加密保存的登录凭据 |
 | `GET/POST` | `/v1/admin/api-keys` | 查看或创建调用 API Key |
 | `GET` | `/v1/admin/api-key-usage` | API Key 按天、模型统计 |
 | `PATCH/DELETE` | `/v1/admin/api-keys/{id}` | 启停或删除调用 API Key |
@@ -405,8 +422,10 @@ powershell -ExecutionPolicy Bypass -File scripts\upgrade_windows.ps1
 ## 安全与合规边界
 
 - 只在用户本机运行，默认不提供远程服务。
-- 当前只导航到页面，不执行页面交互。
-- 登录和验证后续也必须由用户手工完成。
+- 辅助登录只为用户本人拥有或获授权的账号填写标准表单；不会绕过 CAPTCHA、
+  Passkey、设备验证、邮件确认或组织 SSO，这些步骤必须由用户完成。
+- 不要向不受信任的 freeAPI 实例提交账号密码；远程部署控制台前必须先实现 TLS、
+  独立管理员认证和访问审计。
 - 应遵守目标网站服务协议、页面规则和对应模型条款。
 - 如果目标只是稳定调用模型，应优先使用阿里云百炼官方 API。
 

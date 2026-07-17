@@ -1,5 +1,5 @@
 const TOKEN = window.__FREEAPI_TOKEN__ || "";
-const state = { models: [], capabilities: [], accounts: [], usage: new Map(), history: [], images: [], logCursor: 0, logAbort: null, logsPaused: false, compatPlan: [], detailId: "" };
+const state = { models: [], capabilities: [], accounts: [], usage: new Map(), history: [], images: [], logCursor: 0, logAbort: null, logsPaused: false, compatPlan: [], detailId: "", loginAccount: "", loginPoll: null };
 const $ = (id) => document.getElementById(id);
 
 async function api(path, options = {}) {
@@ -32,7 +32,7 @@ function toast(message, error = false) {
 
 function badge(value) {
   const v = String(value ?? "unknown");
-  const good = ["ok", "ready", "running", "completed", "active", "healthy", "支持", "PASS"];
+  const good = ["ok", "ready", "running", "completed", "active", "healthy", "authenticated", "支持", "PASS"];
   const bad = ["failed", "error", "login_required", "site_changed", "timeout", "cancelled", "disabled", "不支持", "FAIL"];
   const waiting = ["queued", "stopped", "waiting_for_response", "streaming", "human_action_required", "rate_limited"];
   const cls = good.includes(v) ? "success" : bad.includes(v) ? "error" : waiting.includes(v) || v.startsWith("冷却") ? "warn" : "info";
@@ -269,15 +269,17 @@ async function loadAccounts(refreshUsage = false) {
       const healthCell = document.createElement("td"); healthCell.append(badge(!health.enabled ? "disabled" : health.quota_blocked ? "余额不足" : health.cooling_down ? `冷却 ${Math.ceil(health.cooldown_remaining_s)}s` : "healthy")); tr.append(healthCell);
       const b = document.createElement("td"); b.append(badge(browser)); tr.append(b);
       const p = document.createElement("td"); p.append(badge(pageStatus || "unknown")); tr.append(p);
+      const loginCell = document.createElement("td"); loginCell.append(badge(account.login?.phase || "idle")); tr.append(loginCell);
       const plan = document.createElement("td"); plan.textContent = usageRow?.plan || (usageRow?.error_kind ? "读取失败" : "—"); tr.append(plan);
       const money = document.createElement("td"); money.className = "mono"; money.textContent = typeof usageRow?.remaining_balance === "number" ? `$${usageRow.remaining_balance.toFixed(2)}` : "—"; tr.append(money);
       const queue = document.createElement("td"); queue.textContent = account.queue_size; tr.append(queue);
       const action = document.createElement("td"); action.className = "table-actions";
+      const login = document.createElement("button"); login.textContent = "辅助登录"; login.addEventListener("click", () => openLoginDialog(account.id));
       const open = document.createElement("button"); open.textContent = browser === "running" ? "查看/登录" : "打开浏览器"; open.addEventListener("click", () => openAccount(account.id, open));
       const toggle = document.createElement("button"); toggle.textContent = health.enabled ? "停用" : "启用"; toggle.addEventListener("click", () => updateAccountHealth(account.id, { enabled: !health.enabled }));
       const stop = document.createElement("button"); stop.textContent = "停止浏览器"; stop.disabled = browser !== "running"; stop.addEventListener("click", () => stopAccount(account.id));
       const remove = document.createElement("button"); remove.textContent = "移除"; remove.addEventListener("click", () => removeAccount(account.id));
-      action.append(open, toggle, stop, remove);
+      action.append(login, open, toggle, stop, remove);
       if (health.cooling_down) { const clear = document.createElement("button"); clear.textContent = "解除冷却"; clear.addEventListener("click", () => updateAccountHealth(account.id, { clear_cooldown: true })); action.append(clear); }
       tr.append(action);
       tbody.append(tr);
@@ -320,6 +322,107 @@ async function openAccount(account, button) {
   try { const result = await api(`/v1/providers/devin/accounts/${encodeURIComponent(account)}/open`, { method: "POST" }); toast(`${account} 浏览器已打开，页面状态：${result.page}`); await loadAccounts(false); }
   catch (error) { toast(error.message, true); }
   finally { button.disabled = false; }
+}
+
+function stopLoginPolling() {
+  if (state.loginPoll) clearTimeout(state.loginPoll);
+  state.loginPoll = null;
+}
+
+function renderLoginStatus(data) {
+  const target = $("loginStatusCard"); target.replaceChildren();
+  const top = document.createElement("div"); top.className = "login-status-top";
+  const title = document.createElement("b"); title.textContent = "当前状态";
+  const phase = badge(data.phase || "idle"); top.append(title, phase);
+  const message = document.createElement("div"); message.className = "login-status-message"; message.textContent = data.message || "尚未启动辅助登录";
+  const meta = document.createElement("div"); meta.className = "login-status-meta";
+  const saved = data.credentials?.saved ? `已保存凭据：${data.credentials.username_hint || "已配置"}` : "未保存凭据";
+  const storage = data.credentials?.persistent_supported ? "Windows DPAPI 可用" : "当前平台仅支持一次性凭据";
+  meta.textContent = `${saved} · ${storage}${data.updated_at ? ` · 更新于 ${formatTime(data.updated_at)}` : ""}`;
+  target.append(top, message, meta);
+  $("cancelAssistedLogin").disabled = !data.running;
+  $("startAssistedLogin").disabled = Boolean(data.running);
+  $("deleteLoginCredentials").disabled = !data.credentials?.saved;
+  $("rememberLoginCredentials").disabled = !data.credentials?.persistent_supported;
+  if (data.credentials?.saved && !$("loginUsername").value) $("loginUsername").placeholder = `留空使用 ${data.credentials.username_hint}`;
+}
+
+async function refreshLoginStatus(schedule = true) {
+  if (!state.loginAccount || !$("loginDialog").open) return;
+  try {
+    const data = await api(`/v1/providers/devin/accounts/${encodeURIComponent(state.loginAccount)}/login`);
+    renderLoginStatus(data);
+    if (schedule && data.running) {
+      stopLoginPolling();
+      state.loginPoll = setTimeout(() => refreshLoginStatus(true), 1200);
+    } else if (!data.running) {
+      stopLoginPolling();
+      await loadAccounts(false);
+    }
+  } catch (error) { stopLoginPolling(); toast(error.message, true); }
+}
+
+async function openLoginDialog(account) {
+  state.loginAccount = account;
+  $("loginDialogAccount").textContent = account;
+  $("loginUsername").value = "";
+  $("loginPassword").value = "";
+  $("loginTotp").value = "";
+  $("rememberLoginCredentials").checked = false;
+  if (!$("loginDialog").open) $("loginDialog").showModal();
+  await refreshLoginStatus(true);
+}
+
+function closeLoginDialog() {
+  stopLoginPolling();
+  state.loginAccount = "";
+  $("loginPassword").value = "";
+  $("loginTotp").value = "";
+  if ($("loginDialog").open) $("loginDialog").close();
+}
+
+async function startAssistedLogin() {
+  const account = state.loginAccount; if (!account) return;
+  const username = $("loginUsername").value.trim();
+  const password = $("loginPassword").value;
+  const totpSecret = $("loginTotp").value.trim();
+  const body = { remember: $("rememberLoginCredentials").checked, timeout_s: 300 };
+  if (username) body.username = username;
+  if (password) body.password = password;
+  if (totpSecret) body.totp_secret = totpSecret;
+  $("startAssistedLogin").disabled = true;
+  try {
+    const data = await api(`/v1/providers/devin/accounts/${encodeURIComponent(account)}/login`, { method: "POST", body: JSON.stringify(body) });
+    $("loginPassword").value = ""; $("loginTotp").value = "";
+    renderLoginStatus(data); toast(`${account} 辅助登录已启动`); await refreshLoginStatus(true);
+  } catch (error) { $("startAssistedLogin").disabled = false; toast(error.message, true); }
+}
+
+async function cancelAssistedLogin() {
+  if (!state.loginAccount) return;
+  try {
+    const data = await api(`/v1/providers/devin/accounts/${encodeURIComponent(state.loginAccount)}/login/cancel`, { method: "POST" });
+    renderLoginStatus(data); await refreshLoginStatus(true);
+  } catch (error) { toast(error.message, true); }
+}
+
+async function deleteLoginCredentials() {
+  if (!state.loginAccount || !window.confirm(`删除 ${state.loginAccount} 已加密保存的 GitHub 凭据？浏览器 Profile 和现有 Cookie 不受影响。`)) return;
+  try {
+    await api(`/v1/providers/devin/accounts/${encodeURIComponent(state.loginAccount)}/credentials`, { method: "DELETE" });
+    toast("已保存凭据已删除"); await refreshLoginStatus(false);
+  } catch (error) { toast(error.message, true); }
+}
+
+async function openLoginBrowser() {
+  if (!state.loginAccount) return;
+  const button = $("openLoginBrowser"); button.disabled = true;
+  const original = button.textContent; button.textContent = "正在打开…";
+  try {
+    const result = await api(`/v1/providers/devin/accounts/${encodeURIComponent(state.loginAccount)}/open`, { method: "POST" });
+    toast(`${state.loginAccount} 浏览器已打开，页面状态：${result.page}`); await loadAccounts(false);
+  } catch (error) { toast(error.message, true); }
+  finally { button.disabled = false; button.textContent = original; }
 }
 
 async function addAccount() {
@@ -705,6 +808,13 @@ $("exportRequestsCsv").addEventListener("click", () => downloadRequests("csv"));
 $("exportRequestsJson").addEventListener("click", () => downloadRequests("json"));
 $("refreshAccounts").addEventListener("click", () => loadAccounts(false));
 $("addAccount").addEventListener("click", addAccount);
+$("startAssistedLogin").addEventListener("click", startAssistedLogin);
+$("cancelAssistedLogin").addEventListener("click", cancelAssistedLogin);
+$("deleteLoginCredentials").addEventListener("click", deleteLoginCredentials);
+$("openLoginBrowser").addEventListener("click", openLoginBrowser);
+$("closeLoginDialog").addEventListener("click", closeLoginDialog);
+$("loginDialog").addEventListener("cancel", (event) => { event.preventDefault(); closeLoginDialog(); });
+$("loginDialog").addEventListener("close", stopLoginPolling);
 $("refreshUsage").addEventListener("click", () => loadAccounts(true));
 $("refreshUsageHistory").addEventListener("click", loadUsageHistory);
 $("refreshExceptions").addEventListener("click", loadExceptions);

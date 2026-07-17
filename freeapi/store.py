@@ -8,7 +8,7 @@ from pathlib import Path
 from .state import TERMINAL_STATES, JobState
 
 _TERMINAL_VALUES = {s.value for s in TERMINAL_STATES}
-LATEST_SCHEMA_VERSION = 5
+LATEST_SCHEMA_VERSION = 6
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -67,6 +67,12 @@ CREATE TABLE IF NOT EXISTS devin_usage_samples (
 );
 CREATE INDEX IF NOT EXISTS devin_usage_account_time
     ON devin_usage_samples (account, created_at);
+CREATE TABLE IF NOT EXISTS devin_credentials (
+    account TEXT PRIMARY KEY,
+    username_hint TEXT NOT NULL,
+    secret_blob TEXT NOT NULL,
+    updated_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS api_keys (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -121,9 +127,10 @@ CREATE INDEX IF NOT EXISTS alerts_status_time ON alerts (status, created_at);
 
 
 class Store:
-    """Minimal SQLite persistence for non-sensitive session/job metadata.
+    """SQLite persistence for gateway metadata and encrypted credentials.
 
-    Prompts, replies, cookies and tokens are never written here.
+    Prompts, replies, cookies, plaintext passwords and plaintext tokens are
+    never written here. Devin credentials, when enabled, are DPAPI ciphertext.
     """
 
     def __init__(self, path: Path | str) -> None:
@@ -247,6 +254,34 @@ class Store:
             params,
         ).fetchall()
         return [dict(row) for row in rows]
+
+    def set_devin_credentials(
+        self, account: str, username_hint: str, secret_blob: str
+    ) -> None:
+        self._conn.execute(
+            "INSERT INTO devin_credentials"
+            " (account, username_hint, secret_blob, updated_at) VALUES (?, ?, ?, ?)"
+            " ON CONFLICT(account) DO UPDATE SET"
+            " username_hint = excluded.username_hint,"
+            " secret_blob = excluded.secret_blob, updated_at = excluded.updated_at",
+            (account, username_hint, secret_blob, time.time()),
+        )
+        self._conn.commit()
+
+    def get_devin_credentials(self, account: str) -> dict[str, object] | None:
+        row = self._conn.execute(
+            "SELECT account, username_hint, secret_blob, updated_at"
+            " FROM devin_credentials WHERE account = ?",
+            (account,),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def delete_devin_credentials(self, account: str) -> bool:
+        cursor = self._conn.execute(
+            "DELETE FROM devin_credentials WHERE account = ?", (account,)
+        )
+        self._conn.commit()
+        return cursor.rowcount > 0
 
     def create_api_key(
         self,

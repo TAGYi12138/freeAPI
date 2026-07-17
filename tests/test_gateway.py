@@ -1,4 +1,5 @@
 import logging
+import time
 
 import pytest
 
@@ -528,6 +529,83 @@ def test_devin_accounts_can_be_added_stopped_and_removed_online(
     assert stopped.status_code == 200
     assert removed.json()["profile_preserved"] is True
     assert last.status_code == 409
+
+
+def test_devin_assisted_login_state_machine_never_echoes_secrets(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("FREEAPI_TOKEN", "test-token")
+    app = create_app(
+        Settings(
+            adapter="devin",
+            profile_dir=tmp_path / "profiles",
+            db_path=tmp_path / "db.sqlite",
+            devin_accounts=["main"],
+        )
+    )
+
+    async def fake_login(credentials, update, cancel_event, *, timeout_s):
+        assert credentials.username == "octocat"
+        assert credentials.password == "super-secret-password"
+        assert timeout_s == 30
+        update("submitting_credentials", "正在提交 GitHub 登录信息", False)
+        update("authenticated", "Devin 登录成功", False)
+        return "authenticated"
+
+    app.state.keyed_workers["devin@main"].assisted_login = fake_login
+    with TestClient(app) as test_client:
+        started = test_client.post(
+            "/v1/providers/devin/accounts/main/login",
+            headers=AUTH,
+            json={
+                "username": "octocat",
+                "password": "super-secret-password",
+                "remember": False,
+                "timeout_s": 30,
+            },
+        )
+        assert started.status_code == 202
+        deadline = time.time() + 2
+        status = test_client.get(
+            "/v1/providers/devin/accounts/main/login", headers=AUTH
+        )
+        while status.json()["running"] and time.time() < deadline:
+            time.sleep(0.01)
+            status = test_client.get(
+                "/v1/providers/devin/accounts/main/login", headers=AUTH
+            )
+        accounts = test_client.get(
+            "/v1/providers/devin/accounts", headers=AUTH
+        ).json()["data"]
+
+    assert status.json()["phase"] == "authenticated"
+    assert status.json()["credentials"]["saved"] is False
+    assert status.json()["username_hint"] == "oc***t"
+    serialized = started.text + status.text
+    assert "super-secret-password" not in serialized
+    assert accounts[0]["login"]["phase"] == "authenticated"
+
+
+def test_devin_assisted_login_requires_username_password_pair(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("FREEAPI_TOKEN", "test-token")
+    app = create_app(
+        Settings(
+            adapter="devin",
+            profile_dir=tmp_path / "profiles",
+            db_path=tmp_path / "db.sqlite",
+            devin_accounts=["main"],
+        )
+    )
+    with TestClient(app) as test_client:
+        response = test_client.post(
+            "/v1/providers/devin/accounts/main/login",
+            headers=AUTH,
+            json={"username": "octocat", "remember": False},
+        )
+    assert response.status_code == 409
+    assert response.json()["detail"]["error_kind"] == "credential_error"
 
 
 def test_devin_smart_strategy_prefers_usable_balance(tmp_path, monkeypatch):

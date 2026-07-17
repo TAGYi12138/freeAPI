@@ -26,3 +26,7 @@ Database restoration validates SQLite integrity and the required freeAPI tables.
 ## Rollback
 
 Stop the service, start the previous source version, then restore the backup made before upgrading. Chromium profiles are independent of the metadata database and are not overwritten by database restoration.
+
+## Version 0.3 credential note
+
+Schema version 6 can contain optional Devin assisted-login credentials protected with Windows DPAPI. The database stores ciphertext and a masked username only. DPAPI ciphertext is bound to the Windows user that saved it, so a backup restored under another user or on another machine cannot reuse those credentials. Delete the saved credential entry in the console and configure it again. Chromium profile cookies are separate and are not included in the SQLite backup.

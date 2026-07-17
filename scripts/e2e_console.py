@@ -83,9 +83,15 @@ async def main() -> None:
                 await page.locator("#exportRequestsCsv").click()
             assert (await download_info.value).suggested_filename.endswith(".csv")
 
+            await page.locator("#loginDialog").evaluate("el => el.showModal()")
+            await expect(page.locator("#loginDialog")).to_be_visible()
+            await expect(page.locator("#loginDialog")).to_contain_text("Devin 辅助登录")
+            await expect(page.locator("#rememberLoginCredentials")).to_be_visible()
+            await page.locator("#closeLoginDialog").click()
+
             await page.locator('[data-page="system"]').click()
             await expect(page.locator("#systemDetails")).to_contain_text("Schema 版本")
-            await expect(page.locator("#systemDetails")).to_contain_text("5")
+            await expect(page.locator("#systemDetails")).to_contain_text("6")
             await browser.close()
     finally:
         server.should_exit = True

@@ -344,7 +344,17 @@ class DevinAdapter(ProviderAdapter):
             body = (await page.locator("body").inner_text(timeout=3000)).lower()
         except Exception:
             return "site_changed"
-        if any(word in body for word in ("sign in", "log in", "登录", "continue with google")):
+        if any(
+            word in body
+            for word in (
+                "sign in",
+                "log in",
+                "登录",
+                "continue with google",
+                "continue with github",
+                "sign in with github",
+            )
+        ):
             return "login_required"
         return "ready"
 

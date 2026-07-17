@@ -33,6 +33,18 @@
 .secret-result b { color: var(--warn); }
 .secret-result code { display: block; padding: 12px; border: 1px solid var(--border); border-radius: 7px; background: #09090b; overflow-wrap: anywhere; user-select: all; }
 .page-header .actions input { min-width: 145px; padding: 8px 10px; }
+.login-dialog { width: min(620px, calc(100vw - 28px)); max-height: calc(100vh - 40px); padding: 0; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 24px 80px #000c; }
+.login-dialog::backdrop { background: #000a; backdrop-filter: blur(2px); }
+.login-dialog-head { padding: 16px 18px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+.login-dialog-head b, .login-dialog-head span { display: block; }
+.login-dialog-head span { color: var(--dim); margin-top: 2px; }
+.login-dialog-body { padding: 18px; overflow-y: auto; }
+.login-status-card { padding: 13px 14px; margin-bottom: 16px; background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; }
+.login-status-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.login-status-message { margin-top: 8px; }
+.login-status-meta, .login-security-note { color: var(--dim); font-size: 11px; margin-top: 6px; }
+.login-security-note { padding: 10px 12px; margin: 15px 0; border-left: 2px solid var(--accent); background: #6366f10d; }
+.login-actions { flex-wrap: wrap; }
 .drawer-summary { padding: 16px 18px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; border-bottom: 1px solid var(--border); }
 .drawer-summary div { padding: 10px; background: var(--surface2); border-radius: 7px; }
 .drawer-summary small { display: block; color: var(--dim); }
