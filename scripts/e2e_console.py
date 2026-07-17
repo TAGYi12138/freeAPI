@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import socket
 import sys
 import tempfile
@@ -105,10 +106,17 @@ async def main() -> None:
 
             await page.locator("#newAccountId").fill("")
             await page.locator("#addAccount").click()
-            await expect(page.locator("#accountsTable")).to_contain_text("account2")
+            await expect(page.locator("#toast")).to_contain_text(
+                "请输入 GitHub 用户名"
+            )
             await page.locator("#newAccountId").fill("octocat@example.com")
             await page.locator("#addAccount").click()
             await expect(page.locator("#accountsTable")).to_contain_text("octocat")
+            await page.locator("#newAccountId").fill("octocat@example.com")
+            await page.locator("#addAccount").click()
+            await expect(page.locator("#accountsTable")).to_contain_text(
+                re.compile(r"octocat-\d{8}-\d{6}")
+            )
 
             await page.locator('[data-page="system"]').click()
             await expect(page.locator("#systemDetails")).to_contain_text("Schema 版本")

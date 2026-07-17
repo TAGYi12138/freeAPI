@@ -531,6 +531,37 @@ def test_devin_accounts_can_be_added_stopped_and_removed_online(
     assert last.status_code == 409
 
 
+def test_devin_account_username_is_immutable_alias_with_timed_duplicates(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("FREEAPI_TOKEN", "test-token")
+    app = create_app(
+        Settings(
+            adapter="devin",
+            profile_dir=tmp_path / "profiles",
+            db_path=tmp_path / "db.sqlite",
+            devin_accounts=["main"],
+        )
+    )
+    with TestClient(app) as test_client:
+        first = test_client.post(
+            "/v1/providers/devin/accounts",
+            json={"username": "octocat@example.com"},
+            headers=AUTH,
+        )
+        duplicate = test_client.post(
+            "/v1/providers/devin/accounts",
+            json={"username": "octocat@example.com"},
+            headers=AUTH,
+        )
+
+    assert first.status_code == 200
+    assert first.json()["id"] == "octocat"
+    assert duplicate.status_code == 200
+    assert duplicate.json()["id"].startswith("octocat-20")
+    assert duplicate.json()["id"] != first.json()["id"]
+
+
 def test_devin_assisted_login_state_machine_never_echoes_secrets(
     tmp_path, monkeypatch
 ):

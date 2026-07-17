@@ -2,7 +2,7 @@
 
 ## 0.3.1
 
-- Added automatic account aliases: blank input generates `accountN`, while GitHub usernames and email local-parts become aliases.
+- Account IDs are now fixed to the supplied GitHub username (or email local-part); duplicates receive a server-generated `YYYYMMDD-HHMMSS` suffix instead of numeric aliases.
 - Added a restricted external OTP provider mode for `https://kloping.top/api/2fa0` with HTTPS/host/path validation, no redirects, bounded responses and strict six-digit JSON parsing.
 - Added inline login validation and visible 409 diagnostics for TOTP setup keys, current codes and provider URLs.
 - Extended DPAPI credential protection and log redaction to external OTP URLs and their `secret` query parameter.

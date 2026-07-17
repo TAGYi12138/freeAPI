@@ -28,6 +28,7 @@ from .browser import BrowserController
 from .config import (
     MAX_MESSAGE_CHARS,
     Settings,
+    account_alias_from_username,
     load_or_create_token,
     profile_dir_for,
     validate_account_alias,
@@ -134,7 +135,10 @@ class ModelRoutingRequest(BaseModel):
 
 
 class DevinAccountCreateRequest(BaseModel):
-    id: str = Field(min_length=1, max_length=32)
+    # ``id`` remains for existing API clients. The console uses ``username``
+    # so alias generation and duplicate handling are authoritative server-side.
+    id: str | None = Field(default=None, min_length=1, max_length=64)
+    username: str | None = Field(default=None, min_length=1, max_length=254)
 
 
 class DevinLoginRequest(BaseModel):
@@ -1417,7 +1421,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if "devin" not in adapter_ids:
             raise HTTPException(status_code=404, detail="Devin adapter is not enabled")
         try:
-            account = validate_account_alias(body.id)
+            account = (
+                account_alias_from_username(body.username, devin_account_workers)
+                if body.username is not None
+                else validate_account_alias(body.id or "")
+            )
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         if account in devin_account_workers:

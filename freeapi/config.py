@@ -4,7 +4,9 @@ import os
 import re
 import secrets
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
+from typing import Iterable
 
 DEFAULT_HOST = "127.0.0.1"  # Keep the browser-backed gateway local by default.
 DEFAULT_PORT = 8765
@@ -17,7 +19,8 @@ def profile_dir_for(adapter: str) -> Path:
     return APP_DIR / "profiles" / adapter
 
 
-ACCOUNT_ALIAS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
+MAX_ACCOUNT_ALIAS_CHARS = 64
+ACCOUNT_ALIAS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 DEFAULT_DEVIN_ACCOUNT = "default"
 
 
@@ -25,9 +28,49 @@ def validate_account_alias(alias: str) -> str:
     value = alias.strip()
     if not ACCOUNT_ALIAS_RE.fullmatch(value):
         raise ValueError(
-            "account alias must be 1-32 characters: letters, numbers, '.', '_', '-'"
+            "account alias must be 1-64 characters: letters, numbers, '.', '_', '-'"
         )
     return value
+
+
+def account_alias_from_username(
+    username: str,
+    existing: Iterable[str],
+    *,
+    now: datetime | None = None,
+) -> str:
+    """Create an immutable account id from a supplied GitHub username.
+
+    Email-form login names use their local part. A duplicate receives a
+    readable local-time suffix; an additional counter only handles the rare
+    case where the same username is added more than once in one second.
+    """
+
+    requested = username.strip()
+    if "@" in requested:
+        requested = requested.split("@", 1)[0]
+    base = re.sub(r"[^A-Za-z0-9._-]+", "-", requested)
+    base = re.sub(r"^[^A-Za-z0-9]+", "", base)
+    base = re.sub(r"[-._]+$", "", base)[:MAX_ACCOUNT_ALIAS_CHARS]
+    if not base:
+        raise ValueError("GitHub username is required to add a Devin account")
+
+    used = set(existing)
+    if base not in used:
+        return validate_account_alias(base)
+
+    stamp = (now or datetime.now().astimezone()).strftime("%Y%m%d-%H%M%S")
+    tail = f"-{stamp}"
+    candidate = f"{base[: MAX_ACCOUNT_ALIAS_CHARS - len(tail)]}{tail}"
+    counter = 2
+    while candidate in used:
+        numbered_tail = f"{tail}-{counter}"
+        candidate = (
+            f"{base[: MAX_ACCOUNT_ALIAS_CHARS - len(numbered_tail)]}"
+            f"{numbered_tail}"
+        )
+        counter += 1
+    return validate_account_alias(candidate)
 
 
 def devin_profile_dir(account: str = DEFAULT_DEVIN_ACCOUNT) -> Path:

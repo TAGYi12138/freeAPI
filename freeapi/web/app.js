@@ -455,16 +455,10 @@ async function openLoginBrowser() {
 }
 
 async function addAccount() {
-  const input = $("newAccountId"); const button = $("addAccount"); const requested = input.value.trim();
-  const used = new Set(state.accounts.map((account) => account.id));
-  let base = requested.includes("@") ? requested.split("@", 1)[0] : requested;
-  base = base.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[^A-Za-z0-9]+/, "").replace(/[-._]+$/, "").slice(0, 32);
-  if (!base) { let index = Math.max(1, state.accounts.length + 1); while (used.has(`account${index}`)) index += 1; base = `account${index}`; }
-  let id = base; let suffix = 2;
-  while (used.has(id)) { const tail = `-${suffix}`; id = `${base.slice(0, 32 - tail.length)}${tail}`; suffix += 1; }
-  input.value = id;
+  const input = $("newAccountId"); const button = $("addAccount"); const username = input.value.trim();
+  if (!username) { toast("请输入 GitHub 用户名或登录邮箱", true); input.focus(); return; }
   const original = button.textContent; button.disabled = true; button.textContent = "正在添加…";
-  try { await api("/v1/providers/devin/accounts", { method: "POST", body: JSON.stringify({ id }) }); input.value = ""; toast(`${id} 已添加${requested && requested !== id ? `（由 ${requested} 生成）` : ""}，请使用辅助登录`); await loadAccounts(false); }
+  try { const created = await api("/v1/providers/devin/accounts", { method: "POST", body: JSON.stringify({ username }) }); input.value = ""; toast(`${created.id} 已添加，请使用辅助登录`); await loadAccounts(false); }
   catch (error) { toast(error.message, true); }
   finally { button.disabled = false; button.textContent = original; }
 }
