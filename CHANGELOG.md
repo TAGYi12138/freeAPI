@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1
+
+- Added automatic account aliases: blank input generates `accountN`, while GitHub usernames and email local-parts become aliases.
+- Added a restricted external OTP provider mode for `https://kloping.top/api/2fa0` with HTTPS/host/path validation, no redirects, bounded responses and strict six-digit JSON parsing.
+- Added inline login validation and visible 409 diagnostics for TOTP setup keys, current codes and provider URLs.
+- Extended DPAPI credential protection and log redaction to external OTP URLs and their `secret` query parameter.
+- Updated assisted login from a sanitized production capture: use the current `/login` flow, distinguish optional passkey/recovery links from blocking challenges, restrict OAuth consent clicks, and wait past `/auth/callback` for the authenticated app page.
+- Added a metadata-only visible-browser login discovery script that excludes input values, bodies, headers, cookies, storage and query values.
+
 ## 0.3.0
 
 - Added a Devin assisted-login state machine with visible-browser human handoff.

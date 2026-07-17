@@ -57,6 +57,7 @@ from .openai_compat import (
     tool_protocol_retry_instruction,
     usage_chunk,
 )
+from .otp_provider import validate_otp_provider_url
 from .state import JobState, is_terminal
 from .store import Store
 from .worker import EVENT_STREAM_END, Worker
@@ -140,6 +141,7 @@ class DevinLoginRequest(BaseModel):
     username: str | None = Field(default=None, max_length=254)
     password: SecretStr | None = Field(default=None, max_length=1024)
     totp_secret: SecretStr | None = Field(default=None, max_length=512)
+    otp_url: SecretStr | None = Field(default=None, max_length=2048)
     remember: bool = False
     timeout_s: float = Field(default=300.0, ge=30.0, le=900.0)
 
@@ -1661,8 +1663,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if body.totp_secret is not None
             else ""
         )
+        otp_url = (
+            body.otp_url.get_secret_value() if body.otp_url is not None else ""
+        )
         credentials: DevinCredentials | None = None
         try:
+            if totp_secret and otp_url:
+                raise CredentialError(
+                    "choose either a local TOTP setup key or an OTP provider URL"
+                )
+            validated_otp_url = validate_otp_provider_url(otp_url) if otp_url else ""
             if username or password:
                 if not username or not password:
                     raise CredentialError(
@@ -1672,11 +1682,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     username=username,
                     password=password,
                     totp_secret=normalize_totp_secret(totp_secret),
+                    otp_url=validated_otp_url,
                 )
             else:
                 credentials = credential_vault.load(account)
-                if credentials is not None and totp_secret:
-                    credentials.totp_secret = normalize_totp_secret(totp_secret)
+                if credentials is not None:
+                    if totp_secret:
+                        credentials.totp_secret = normalize_totp_secret(totp_secret)
+                        credentials.otp_url = ""
+                    elif validated_otp_url:
+                        credentials.otp_url = validated_otp_url
+                        credentials.totp_secret = ""
+                    elif credentials.otp_url:
+                        credentials.otp_url = validate_otp_provider_url(
+                            credentials.otp_url
+                        )
+                elif totp_secret or validated_otp_url:
+                    # Allow the user to type GitHub credentials manually while
+                    # still automating only the second-factor step.
+                    credentials = DevinCredentials(
+                        username="",
+                        password="",
+                        totp_secret=normalize_totp_secret(totp_secret),
+                        otp_url=validated_otp_url,
+                    )
             if body.remember:
                 if credentials is None:
                     raise CredentialError(

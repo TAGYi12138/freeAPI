@@ -1,6 +1,7 @@
 """Headless end-to-end smoke test for the bundled management console.
 
-This test uses a temporary Bailian-only gateway and never sends a model request.
+This test uses a temporary Bailian + Devin gateway and never opens a provider
+browser or sends a model request.
 """
 
 from __future__ import annotations
@@ -31,12 +32,14 @@ async def main() -> None:
     root = Path(tempfile.mkdtemp(prefix="freeapi-e2e-"))
     port = free_port()
     os.environ["FREEAPI_TOKEN"] = "e2e-admin-token"
+    os.environ["FREEAPI_HOME"] = str(root)
     app = create_app(
         Settings(
             host="127.0.0.1",
             port=port,
             adapter="bailian",
-            adapters=["bailian"],
+            adapters=["bailian", "devin"],
+            devin_accounts=["default"],
             profile_dir=root / "profile",
             db_path=root / "freeapi.sqlite",
         )
@@ -83,11 +86,29 @@ async def main() -> None:
                 await page.locator("#exportRequestsCsv").click()
             assert (await download_info.value).suggested_filename.endswith(".csv")
 
-            await page.locator("#loginDialog").evaluate("el => el.showModal()")
+            await page.locator('[data-page="accounts"]').click()
+            await expect(page.locator("#accountsTable")).to_contain_text("default")
+            await page.locator("#accountsTable").get_by_role(
+                "button", name="辅助登录"
+            ).click()
             await expect(page.locator("#loginDialog")).to_be_visible()
             await expect(page.locator("#loginDialog")).to_contain_text("Devin 辅助登录")
             await expect(page.locator("#rememberLoginCredentials")).to_be_visible()
+            await page.locator("#loginUsername").fill("octocat@example.com")
+            await page.locator("#loginPassword").fill("not-submitted")
+            await page.locator("#loginTotp").fill("123456")
+            await page.locator("#startAssistedLogin").click()
+            await expect(page.locator("#loginStatusCard")).to_contain_text(
+                "不是当前 6 位动态验证码"
+            )
             await page.locator("#closeLoginDialog").click()
+
+            await page.locator("#newAccountId").fill("")
+            await page.locator("#addAccount").click()
+            await expect(page.locator("#accountsTable")).to_contain_text("account2")
+            await page.locator("#newAccountId").fill("octocat@example.com")
+            await page.locator("#addAccount").click()
+            await expect(page.locator("#accountsTable")).to_contain_text("octocat")
 
             await page.locator('[data-page="system"]').click()
             await expect(page.locator("#systemDetails")).to_contain_text("Schema 版本")

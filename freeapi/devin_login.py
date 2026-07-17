@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import asyncio
-import re
 import time
 from collections.abc import Callable
+from urllib.parse import urlsplit
 
 from playwright.async_api import Locator, Page
 
 from .credentials import DevinCredentials, generate_totp
+from .otp_provider import fetch_otp_code
 
 StatusCallback = Callable[[str, str, bool], None]
+
+DEVIN_LOGIN_URL = "https://app.devin.ai/login"
 
 DEVIN_LOGIN_SELECTORS = (
     'button:has-text("Continue with GitHub")',
@@ -46,7 +49,9 @@ GITHUB_AUTHORIZE_SELECTORS = (
     'button[name="authorize"]',
     'input[name="authorize"]',
     'button:has-text("Authorize")',
-    'button:has-text("Continue")',
+    'input[type="submit"][value*="Authorize" i]',
+    'form[action*="/login/oauth/authorize"] button:has-text("Continue")',
+    'form[action*="/login/oauth/authorize"] input[type="submit"]',
 )
 
 
@@ -73,22 +78,58 @@ def _active_page(pages: list[Page], host: str) -> Page | None:
     return matches[-1] if matches else None
 
 
-def _human_reason(body: str) -> str:
-    reasons = (
+def _human_reason(
+    body: str,
+    *,
+    has_credentials_form: bool = False,
+    has_totp_form: bool = False,
+) -> str:
+    body = body.lower()
+    # These are actual blocking challenges even if a stale form remains in
+    # the DOM. They must always be handed back to the account owner.
+    blocking_reasons = (
         ("captcha", "GitHub 要求完成 CAPTCHA，请在浏览器中操作"),
         ("verify your device", "GitHub 要求验证新设备，请在浏览器中操作"),
         ("check your email", "GitHub 已发送邮件验证码，请在浏览器中操作"),
-        ("security key", "GitHub 要求安全密钥或 Passkey，请在浏览器中操作"),
-        ("passkey", "GitHub 要求 Passkey，请在浏览器中操作"),
         ("github mobile", "GitHub 要求在 GitHub Mobile 中确认"),
         ("single sign-on", "组织要求 SSO，请在浏览器中完成"),
         ("saml", "组织要求 SAML SSO，请在浏览器中完成"),
-        ("recovery code", "GitHub 要求恢复码，请在浏览器中完成"),
     )
-    for marker, message in reasons:
+    for marker, message in blocking_reasons:
         if marker in body:
             return message
+
+    # GitHub's normal password page advertises an optional "Sign in with a
+    # passkey" button, and the normal TOTP page advertises recovery methods.
+    # Those words are not challenges while the standard forms are visible.
+    if not has_credentials_form and not has_totp_form:
+        for marker, message in (
+            ("security key", "GitHub 要求安全密钥或 Passkey，请在浏览器中操作"),
+            ("passkey", "GitHub 要求 Passkey，请在浏览器中操作"),
+            ("recovery code", "GitHub 要求恢复码，请在浏览器中完成"),
+        ):
+            if marker in body:
+                return message
     return ""
+
+
+def _url_parts(value: str) -> tuple[str, str]:
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return "", ""
+    return (parsed.hostname or "").lower(), parsed.path.rstrip("/") or "/"
+
+
+def _is_devin_authenticated_url(value: str) -> bool:
+    host, path = _url_parts(value)
+    if host != "app.devin.ai":
+        return False
+    return not (
+        path == "/login"
+        or path.startswith("/auth/")
+        or path.startswith("/signup")
+    )
 
 
 async def run_assisted_login(
@@ -110,8 +151,18 @@ async def run_assisted_login(
     update("opening_devin", "正在打开 Devin 登录页", False)
     await browser.start()
     page = await browser.page()
-    if "app.devin.ai" not in page.url.lower():
-        await page.goto(adapter.target_url_for({}), wait_until="domcontentloaded")
+    host, _path = _url_parts(page.url)
+    if host == "app.devin.ai":
+        readiness = await adapter.inspect_readiness(page)
+        if readiness == "ready" and _is_devin_authenticated_url(page.url):
+            browser.adopt(page)
+            update("authenticated", "Devin 已处于登录状态", False)
+            return "authenticated"
+    if host != "github.com":
+        # The captured production flow is /login -> /auth/login. Starting at
+        # the app root can redirect logged-out users to the public devin.ai
+        # marketing site, where there is no stable OAuth selector.
+        await page.goto(DEVIN_LOGIN_URL, wait_until="domcontentloaded")
     browser.adopt(page)
     deadline = time.monotonic() + max(30.0, timeout_s)
     username_submitted = False
@@ -141,7 +192,11 @@ async def run_assisted_login(
                     "sign in with github",
                 )
             )
-            if not login_marker and len(body.strip()) > 20:
+            if (
+                not login_marker
+                and len(body.strip()) > 20
+                and _is_devin_authenticated_url(devin_page.url)
+            ):
                 readiness = await adapter.inspect_readiness(devin_page)
                 if readiness == "ready":
                     browser.adopt(devin_page)
@@ -157,7 +212,20 @@ async def run_assisted_login(
 
         if github_page is not None:
             body = await _body_text(github_page)
-            human_reason = _human_reason(body)
+            username_input = await _first_visible(
+                github_page, GITHUB_USERNAME_SELECTORS
+            )
+            password_input = await _first_visible(
+                github_page, GITHUB_PASSWORD_SELECTORS
+            )
+            totp_input = await _first_visible(github_page, GITHUB_TOTP_SELECTORS)
+            human_reason = _human_reason(
+                body,
+                has_credentials_form=(
+                    username_input is not None or password_input is not None
+                ),
+                has_totp_form=totp_input is not None,
+            )
             if human_reason:
                 waiting_message = human_reason
                 update("waiting_human", human_reason, True)
@@ -166,12 +234,6 @@ async def run_assisted_login(
                 await asyncio.sleep(0.75)
                 continue
 
-            username_input = await _first_visible(
-                github_page, GITHUB_USERNAME_SELECTORS
-            )
-            password_input = await _first_visible(
-                github_page, GITHUB_PASSWORD_SELECTORS
-            )
             if username_input is not None and not username_submitted:
                 if credentials is None or not credentials.username:
                     waiting_message = "请在浏览器中输入 GitHub 账号"
@@ -206,14 +268,28 @@ async def run_assisted_login(
                     await submit.click(timeout=3000)
                     await asyncio.sleep(1.0)
 
-            totp_input = await _first_visible(github_page, GITHUB_TOTP_SELECTORS)
             if totp_input is not None and not totp_submitted:
-                if credentials is None or not credentials.totp_secret:
+                if credentials is None or not (
+                    credentials.totp_secret or credentials.otp_url
+                ):
                     waiting_message = "请在浏览器中输入 GitHub 动态验证码"
                     update("waiting_human", waiting_message, True)
                 else:
-                    update("submitting_totp", "正在生成并提交 TOTP 动态验证码", False)
-                    await totp_input.fill(generate_totp(credentials.totp_secret))
+                    if credentials.otp_url:
+                        update(
+                            "fetching_totp",
+                            "正在从已配置的第三方服务获取动态验证码",
+                            False,
+                        )
+                        code = await fetch_otp_code(credentials.otp_url)
+                    else:
+                        update(
+                            "submitting_totp",
+                            "正在本地生成并提交 TOTP 动态验证码",
+                            False,
+                        )
+                        code = generate_totp(credentials.totp_secret)
+                    await totp_input.fill(code)
                     submit = await _first_visible(github_page, GITHUB_SUBMIT_SELECTORS)
                     if submit is not None:
                         await submit.click(timeout=3000)
@@ -222,18 +298,28 @@ async def run_assisted_login(
                     totp_submitted = True
                     await asyncio.sleep(1.5)
 
-            authorize = await _first_visible(github_page, GITHUB_AUTHORIZE_SELECTORS)
+            github_host, github_path = _url_parts(github_page.url)
+            authorize = (
+                await _first_visible(github_page, GITHUB_AUTHORIZE_SELECTORS)
+                if github_host == "github.com"
+                and github_path == "/login/oauth/authorize"
+                else None
+            )
             if (
                 authorize is not None
                 and not authorize_submitted
-                and re.search(r"authoriz|oauth|cognition|devin", body, re.I)
             ):
                 update("authorizing", "正在确认 GitHub 对 Devin 的 OAuth 授权", False)
                 await authorize.click(timeout=3000)
                 authorize_submitted = True
                 await asyncio.sleep(1.5)
 
-            if password_submitted and password_input is not None:
+            remaining_password = (
+                await _first_visible(github_page, GITHUB_PASSWORD_SELECTORS)
+                if password_submitted
+                else None
+            )
+            if remaining_password is not None:
                 # Never retry a password automatically: repeated failures can
                 # trigger GitHub account lockout and obscure a CAPTCHA.
                 waiting_message = "GitHub 未接受登录信息，请在浏览器中检查或人工继续"

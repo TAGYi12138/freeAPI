@@ -8,12 +8,14 @@ def test_log_redaction_covers_credentials_and_image_payloads():
         "Authorization: Bearer abc.def token=secret "
         "freeapi_abcdefghijklmnopqrstuvwxyz "
         "https://example.test/?access_token=value "
+        "https://kloping.top/api/2fa0?secret=TOPSECRETVALUE "
         "data:image/png;base64,ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
     )
     redacted = redact_log_message(message)
     assert "abc.def" not in redacted
     assert "abcdefghijklmnopqrstuvwxyz" not in redacted
     assert "access_token=value" not in redacted
+    assert "TOPSECRETVALUE" not in redacted
     assert "ABCDEFGHIJKLMNOPQRSTUVWXYZ" not in redacted
     assert redacted.count("[REDACTED]") >= 4
 

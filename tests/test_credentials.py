@@ -36,7 +36,10 @@ def test_vault_round_trip_never_stores_plaintext(tmp_path) -> None:
     db_path = tmp_path / "freeapi.db"
     store = Store(db_path)
     vault = CredentialVault(store, ReversingProtector())
-    value = DevinCredentials("octocat", "correct horse battery staple", "")
+    otp_url = "https://kloping.top/api/2fa0?secret=JBSWY3DPEHPK3PXP"
+    value = DevinCredentials(
+        "octocat", "correct horse battery staple", "", otp_url
+    )
     vault.save("main", value)
 
     metadata = vault.metadata("main")
@@ -48,6 +51,8 @@ def test_vault_round_trip_never_stores_plaintext(tmp_path) -> None:
     raw = db_path.read_bytes()
     assert b"correct horse battery staple" not in raw
     assert b"octocat" not in raw
+    assert b"kloping.top" not in raw
+    assert b"JBSWY3DPEHPK3PXP" not in raw
 
 
 def test_vault_delete(tmp_path) -> None:

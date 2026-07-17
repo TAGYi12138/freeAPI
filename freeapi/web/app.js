@@ -368,6 +368,7 @@ async function openLoginDialog(account) {
   $("loginUsername").value = "";
   $("loginPassword").value = "";
   $("loginTotp").value = "";
+  $("loginOtpUrl").value = "";
   $("rememberLoginCredentials").checked = false;
   if (!$("loginDialog").open) $("loginDialog").showModal();
   await refreshLoginStatus(true);
@@ -378,6 +379,7 @@ function closeLoginDialog() {
   state.loginAccount = "";
   $("loginPassword").value = "";
   $("loginTotp").value = "";
+  $("loginOtpUrl").value = "";
   if ($("loginDialog").open) $("loginDialog").close();
 }
 
@@ -385,17 +387,44 @@ async function startAssistedLogin() {
   const account = state.loginAccount; if (!account) return;
   const username = $("loginUsername").value.trim();
   const password = $("loginPassword").value;
-  const totpSecret = $("loginTotp").value.trim();
+  let totpSecret = $("loginTotp").value.trim();
+  let otpUrl = $("loginOtpUrl").value.trim();
+  if (/^https?:\/\//i.test(totpSecret) && !otpUrl) { otpUrl = totpSecret; totpSecret = ""; $("loginTotp").value = ""; $("loginOtpUrl").value = otpUrl; }
+  if (totpSecret && otpUrl) { renderLoginStatus({ phase: "failed", message: "本地 TOTP Setup Key 和第三方验证码链接只能选择一种。", running: false, credentials: { saved: false, persistent_supported: true } }); return; }
+  if (totpSecret) {
+    const compact = totpSecret.replace(/[\s-]+/g, "").toUpperCase();
+    if (/^\d{6}$/.test(compact)) { renderLoginStatus({ phase: "failed", message: "这里需要 TOTP Setup Key，不是当前 6 位动态验证码。请留空后在 GitHub 页面手工输入验证码，或填写 Base32 setup key。", running: false, credentials: { saved: false, persistent_supported: true } }); return; }
+    if (!/^otpauth:\/\//i.test(totpSecret) && (!/^[A-Z2-7]+=*$/.test(compact) || compact.replace(/=+$/, "").length < 16)) { renderLoginStatus({ phase: "failed", message: "TOTP Setup Key 格式无效；应为 Base32 字符串或 otpauth:// URI。也可以留空后手工输入动态验证码。", running: false, credentials: { saved: false, persistent_supported: true } }); return; }
+  }
+  if (otpUrl) {
+    try {
+      const parsed = new URL(otpUrl);
+      if (parsed.protocol !== "https:" || parsed.hostname !== "kloping.top" || parsed.port || parsed.pathname.replace(/\/$/, "") !== "/api/2fa0" || !parsed.searchParams.get("secret")) throw new Error("invalid");
+    } catch { renderLoginStatus({ phase: "failed", message: "第三方验证码链接仅支持 https://kloping.top/api/2fa0?secret=...", running: false, credentials: { saved: false, persistent_supported: true } }); return; }
+  }
   const body = { remember: $("rememberLoginCredentials").checked, timeout_s: 300 };
   if (username) body.username = username;
   if (password) body.password = password;
   if (totpSecret) body.totp_secret = totpSecret;
+  if (otpUrl) body.otp_url = otpUrl;
   $("startAssistedLogin").disabled = true;
   try {
     const data = await api(`/v1/providers/devin/accounts/${encodeURIComponent(account)}/login`, { method: "POST", body: JSON.stringify(body) });
-    $("loginPassword").value = ""; $("loginTotp").value = "";
+    $("loginPassword").value = ""; $("loginTotp").value = ""; $("loginOtpUrl").value = "";
     renderLoginStatus(data); toast(`${account} 辅助登录已启动`); await refreshLoginStatus(true);
-  } catch (error) { $("startAssistedLogin").disabled = false; toast(error.message, true); }
+  } catch (error) {
+    $("startAssistedLogin").disabled = false;
+    let current = { phase: "failed", running: false, credentials: { saved: false, persistent_supported: true } };
+    try { current = await api(`/v1/providers/devin/accounts/${encodeURIComponent(account)}/login`); } catch {}
+    if (current.running) {
+      renderLoginStatus(current);
+      toast(`${account} 已有辅助登录任务正在运行`);
+      await refreshLoginStatus(true);
+    } else {
+      renderLoginStatus({ ...current, phase: "failed", running: false, message: `登录启动失败：${error.message}` });
+      toast(error.message, true);
+    }
+  }
 }
 
 async function cancelAssistedLogin() {
@@ -426,9 +455,18 @@ async function openLoginBrowser() {
 }
 
 async function addAccount() {
-  const id = $("newAccountId").value.trim(); if (!id) return;
-  try { await api("/v1/providers/devin/accounts", { method: "POST", body: JSON.stringify({ id }) }); $("newAccountId").value = ""; toast(`${id} 已添加，请打开浏览器完成登录`); await loadAccounts(false); }
+  const input = $("newAccountId"); const button = $("addAccount"); const requested = input.value.trim();
+  const used = new Set(state.accounts.map((account) => account.id));
+  let base = requested.includes("@") ? requested.split("@", 1)[0] : requested;
+  base = base.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[^A-Za-z0-9]+/, "").replace(/[-._]+$/, "").slice(0, 32);
+  if (!base) { let index = Math.max(1, state.accounts.length + 1); while (used.has(`account${index}`)) index += 1; base = `account${index}`; }
+  let id = base; let suffix = 2;
+  while (used.has(id)) { const tail = `-${suffix}`; id = `${base.slice(0, 32 - tail.length)}${tail}`; suffix += 1; }
+  input.value = id;
+  const original = button.textContent; button.disabled = true; button.textContent = "正在添加…";
+  try { await api("/v1/providers/devin/accounts", { method: "POST", body: JSON.stringify({ id }) }); input.value = ""; toast(`${id} 已添加${requested && requested !== id ? `（由 ${requested} 生成）` : ""}，请使用辅助登录`); await loadAccounts(false); }
   catch (error) { toast(error.message, true); }
+  finally { button.disabled = false; button.textContent = original; }
 }
 
 async function stopAccount(account) {
@@ -808,6 +846,7 @@ $("exportRequestsCsv").addEventListener("click", () => downloadRequests("csv"));
 $("exportRequestsJson").addEventListener("click", () => downloadRequests("json"));
 $("refreshAccounts").addEventListener("click", () => loadAccounts(false));
 $("addAccount").addEventListener("click", addAccount);
+$("newAccountId").addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); addAccount(); } });
 $("startAssistedLogin").addEventListener("click", startAssistedLogin);
 $("cancelAssistedLogin").addEventListener("click", cancelAssistedLogin);
 $("deleteLoginCredentials").addEventListener("click", deleteLoginCredentials);

@@ -261,6 +261,10 @@ freeapi serve --adapter devin \
 - 账号密码可只在一次后台任务的内存中使用；任务结束后不再保留。
 - Windows 上可选择使用当前用户绑定的 DPAPI 密文保存账号密码与 TOTP setup key。
 - TOTP 在本机按 RFC 6238 生成，不需要把动态验证码交给外部服务。
+- 如果账号已经依赖第三方取码服务，可单独填写
+  `https://kloping.top/api/2fa0?secret=...`。freeAPI 只允许该 HTTPS 域名和路径，
+  禁止重定向，并只接受小型 JSON 响应中的 6 位 `code`。完整链接包含长期 TOTP
+  密钥，保存时会与密码一起使用 Windows DPAPI 加密，日志中的 `secret` 参数会脱敏。
 - CAPTCHA、Passkey、GitHub Mobile、新设备验证、邮件验证码和组织 SSO 不会被绕过；
   登录任务会进入“等待人工”状态，由账号所有者在可视浏览器中完成。
 - 自动提交密码最多一次，失败后转人工处理，避免连续重试触发 GitHub 锁定。
@@ -269,6 +273,21 @@ freeapi serve --adapter devin \
 保存的 DPAPI 密文包含在 SQLite 备份中，但只能由保存它的同一 Windows 用户解密。
 将备份恢复到其他机器或其他 Windows 用户后，应删除旧密文并重新配置凭据。移除账号
 会保留 Chromium Profile，但删除该账号单独保存的辅助登录凭据。
+
+账号别名可以留空自动生成 `accountN`；输入 GitHub 用户名会直接作为别名，输入邮箱
+则使用 `@` 前的本地部分。非法字符会转换为连字符，重复别名自动追加数字后缀。
+
+如果 Devin 或 GitHub 更新了登录页面，运行专用的可视登录发现脚本并手动登录一次：
+
+```powershell
+python scripts/devin_login_capture.py
+```
+
+成功回到 Devin 后在终端按 Enter。结果写入已被 Git 忽略的
+`scripts/devin_login_capture.jsonl`。该脚本只记录脱敏后的导航、document/XHR/fetch
+方法与状态、可见控件元数据；不读取输入值、请求/响应正文、请求头、Cookie、浏览器
+存储或查询参数值。分享前仍应人工搜索邮箱、用户名和密钥，确认没有页面文本意外包含
+个人信息。已有同名输出时脚本会拒绝覆盖，请先改名或使用 `--out` 指定新文件。
 
 `smart` 会先排除停用、冷却、无法读取额度或余额为零的账号，再综合剩余额度、
 当前队列、连续失败次数、浏览器是否已启动和最近使用时间评分。评分只决定下一次
@@ -426,6 +445,8 @@ powershell -ExecutionPolicy Bypass -File scripts\upgrade_windows.ps1
   Passkey、设备验证、邮件确认或组织 SSO，这些步骤必须由用户完成。
 - 不要向不受信任的 freeAPI 实例提交账号密码；远程部署控制台前必须先实现 TLS、
   独立管理员认证和访问审计。
+- 使用第三方 OTP 服务意味着该服务持有或能接触 TOTP 主密钥，并可持续生成验证码；
+  仅在你信任服务提供方时启用。链接或聊天记录泄露后应立即重新配置上游 2FA。
 - 应遵守目标网站服务协议、页面规则和对应模型条款。
 - 如果目标只是稳定调用模型，应优先使用阿里云百炼官方 API。
 

@@ -104,6 +104,7 @@ class DevinCredentials:
     username: str
     password: str
     totp_secret: str = ""
+    otp_url: str = ""
 
 
 def mask_username(username: str) -> str:
@@ -171,6 +172,7 @@ class CredentialVault:
                 "username": credentials.username.strip(),
                 "password": credentials.password,
                 "totp_secret": normalized_totp,
+                "otp_url": credentials.otp_url.strip(),
             },
             separators=(",", ":"),
         ).encode("utf-8")
@@ -192,6 +194,7 @@ class CredentialVault:
                 username=str(payload["username"]),
                 password=str(payload["password"]),
                 totp_secret=str(payload.get("totp_secret") or ""),
+                otp_url=str(payload.get("otp_url") or ""),
             )
         except CredentialError:
             raise

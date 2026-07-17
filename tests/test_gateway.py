@@ -608,6 +608,36 @@ def test_devin_assisted_login_requires_username_password_pair(
     assert response.json()["detail"]["error_kind"] == "credential_error"
 
 
+def test_devin_assisted_login_rejects_untrusted_otp_provider(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("FREEAPI_TOKEN", "test-token")
+    app = create_app(
+        Settings(
+            adapter="devin",
+            profile_dir=tmp_path / "profiles",
+            db_path=tmp_path / "db.sqlite",
+            devin_accounts=["main"],
+        )
+    )
+    with TestClient(app) as test_client:
+        response = test_client.post(
+            "/v1/providers/devin/accounts/main/login",
+            headers=AUTH,
+            json={
+                "username": "octocat",
+                "password": "not-echoed",
+                "otp_url": (
+                    "https://example.com/api/2fa0?secret="
+                    "JBSWY3DPEHPK3PXP"
+                ),
+            },
+        )
+    assert response.status_code == 409
+    assert response.json()["detail"]["error_kind"] == "credential_error"
+    assert "JBSWY3DPEHPK3PXP" not in response.text
+
+
 def test_devin_smart_strategy_prefers_usable_balance(tmp_path, monkeypatch):
     monkeypatch.setenv("FREEAPI_TOKEN", "test-token")
     app = create_app(
