@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Changed Devin account onboarding to use the current two-step Devin email/password form directly, while retaining GitHub OAuth as a compatibility fallback.
+- Simplified the console login dialog to Devin email/password and updated account aliases to use the email local-part.
+- Added sequential bulk Devin account onboarding for `email----password` lists, with local validation, immediate input clearing, masked results and cancellation.
+- Idle provider browser contexts now close after usage checks, successful Devin logins and one-shot OpenAI conversations, preventing persistent `about:blank` windows from accumulating.
+- Added per-account balance refresh controls that also update the account row, aggregate balance summary and usage history.
+
 ## 0.3.7
 
 - MiniMax now deletes temporary conversations through the web UI because the signed DELETE API cannot be replicated; only the active conversation is removed.

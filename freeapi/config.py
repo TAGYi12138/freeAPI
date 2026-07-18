@@ -39,7 +39,7 @@ def account_alias_from_username(
     *,
     now: datetime | None = None,
 ) -> str:
-    """Create an immutable account id from a supplied GitHub username.
+    """Create an immutable account id from a supplied Devin login email.
 
     Email-form login names use their local part. A duplicate receives a
     readable local-time suffix; an additional counter only handles the rare
@@ -53,7 +53,7 @@ def account_alias_from_username(
     base = re.sub(r"^[^A-Za-z0-9]+", "", base)
     base = re.sub(r"[-._]+$", "", base)[:MAX_ACCOUNT_ALIAS_CHARS]
     if not base:
-        raise ValueError("GitHub username is required to add a Devin account")
+        raise ValueError("Devin login email is required to add an account")
 
     used = set(existing)
     if base not in used:

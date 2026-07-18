@@ -1,6 +1,7 @@
 const TOKEN = window.__FREEAPI_TOKEN__ || "";
-const state = { models: [], capabilities: [], accounts: [], usage: new Map(), history: [], images: [], logCursor: 0, logAbort: null, logsPaused: false, compatPlan: [], detailId: "", loginAccount: "", loginCreating: false, loginPoll: null };
+const state = { models: [], capabilities: [], accounts: [], usage: new Map(), history: [], images: [], logCursor: 0, logAbort: null, logsPaused: false, compatPlan: [], detailId: "", loginAccount: "", loginCreating: false, loginPoll: null, batchRunning: false, batchCancel: false, batchCurrentAccount: "" };
 const $ = (id) => document.getElementById(id);
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function api(path, options = {}) {
   const headers = new Headers(options.headers || {});
@@ -282,12 +283,13 @@ async function loadAccounts(refreshUsage = false) {
       const money = document.createElement("td"); money.className = "mono"; money.textContent = typeof usageRow?.remaining_balance === "number" ? `$${usageRow.remaining_balance.toFixed(2)}` : "—"; tr.append(money);
       const queue = document.createElement("td"); queue.textContent = account.queue_size; tr.append(queue);
       const action = document.createElement("td"); action.className = "table-actions";
+      const refreshBalance = document.createElement("button"); refreshBalance.textContent = "刷新额度"; refreshBalance.addEventListener("click", () => refreshAccountUsage(account.id, refreshBalance));
       const login = document.createElement("button"); login.textContent = "辅助登录"; login.addEventListener("click", () => openLoginDialog(account.id));
       const open = document.createElement("button"); open.textContent = browser === "running" ? "查看/登录" : "打开浏览器"; open.addEventListener("click", () => openAccount(account.id, open));
       const toggle = document.createElement("button"); toggle.textContent = health.enabled ? "停用" : "启用"; toggle.addEventListener("click", () => updateAccountHealth(account.id, { enabled: !health.enabled }));
       const stop = document.createElement("button"); stop.textContent = "停止浏览器"; stop.disabled = browser !== "running"; stop.addEventListener("click", () => stopAccount(account.id));
       const remove = document.createElement("button"); remove.textContent = "移除"; remove.addEventListener("click", () => removeAccount(account.id));
-      action.append(login, open, toggle, stop, remove);
+      action.append(refreshBalance, login, open, toggle, stop, remove);
       if (health.cooling_down) { const clear = document.createElement("button"); clear.textContent = "解除冷却"; clear.addEventListener("click", () => updateAccountHealth(account.id, { clear_cooldown: true })); action.append(clear); }
       tr.append(action);
       tbody.append(tr);
@@ -323,6 +325,23 @@ async function loadUsageHistory() {
       const tr = document.createElement("tr"); values.forEach((value, index) => { const td = document.createElement("td"); td.textContent = value; if ([0, 1, 2, 3].includes(index)) td.className = "mono"; if (index === 3 && change != null) td.style.color = change < 0 ? "var(--warn)" : "var(--success)"; tr.append(td); }); tbody.append(tr);
     });
   } catch (error) { if (error.status !== 404) toast(error.message, true); }
+}
+
+async function refreshAccountUsage(account, button) {
+  button.disabled = true;
+  const original = button.textContent;
+  button.textContent = "刷新中…";
+  try {
+    const usage = await api("/v1/providers/devin/usage", { headers: { "X-FreeAPI-Account": account } });
+    state.usage.set(account, usage);
+    const balance = typeof usage.remaining_balance === "number" ? `$${usage.remaining_balance.toFixed(2)}` : "读取完成";
+    toast(`${account} 额度已刷新：${balance}`);
+  } catch (error) {
+    toast(`${account} 额度刷新失败：${error.message}`, true);
+  } finally {
+    button.textContent = original;
+    await loadAccounts(false);
+  }
 }
 
 async function openAccount(account, button) {
@@ -392,8 +411,6 @@ async function openLoginDialog(account) {
   $("loginDialogAccount").textContent = account;
   $("loginUsername").value = "";
   $("loginPassword").value = "";
-  $("loginTotp").value = "";
-  $("loginOtpUrl").value = "";
   $("loginUsername").placeholder = "留空可使用已保存凭据或完全手动登录";
   $("rememberLoginCredentials").checked = false;
   if (!$("loginDialog").open) $("loginDialog").showModal();
@@ -407,13 +424,11 @@ function openNewAccountDialog() {
   $("loginDialogTitle").textContent = "添加 Devin 账号";
   $("loginDialogAccount").textContent = "登录后自动加入账号池";
   $("loginUsername").value = "";
-  $("loginUsername").placeholder = "必填；同时作为固定账号 ID";
+  $("loginUsername").placeholder = "必填；邮箱 @ 前的部分将作为账号 ID";
   $("loginPassword").value = "";
-  $("loginTotp").value = "";
-  $("loginOtpUrl").value = "";
   $("rememberLoginCredentials").checked = false;
   const persistent = state.accounts[0]?.login?.credentials?.persistent_supported ?? false;
-  renderLoginStatus({ phase: "idle", message: "填写用户名后可“开始辅助登录”自动填写，或“打开浏览器手动登录”自行完成登录", running: false, credentials: { saved: false, persistent_supported: persistent } });
+  renderLoginStatus({ phase: "idle", message: "填写 Devin 邮箱和密码后可直接登录，或打开浏览器手动完成登录", running: false, credentials: { saved: false, persistent_supported: persistent } });
   if (!$("loginDialog").open) $("loginDialog").showModal();
   $("loginUsername").focus();
 }
@@ -423,8 +438,6 @@ function closeLoginDialog() {
   state.loginCreating = false;
   state.loginAccount = "";
   $("loginPassword").value = "";
-  $("loginTotp").value = "";
-  $("loginOtpUrl").value = "";
   if ($("loginDialog").open) $("loginDialog").close();
 }
 
@@ -434,27 +447,11 @@ async function startAssistedLogin() {
   if (!creating && !account) return;
   const username = $("loginUsername").value.trim();
   const password = $("loginPassword").value;
-  let totpSecret = $("loginTotp").value.trim();
-  let otpUrl = $("loginOtpUrl").value.trim();
-  if (creating && !username) { renderLoginStatus({ phase: "failed", message: "添加账号必须填写 GitHub 用户名或登录邮箱。", running: false, credentials: { saved: false, persistent_supported: !$("rememberLoginCredentials").disabled } }); $("loginUsername").focus(); return; }
-  if (/^https?:\/\//i.test(totpSecret) && !otpUrl) { otpUrl = totpSecret; totpSecret = ""; $("loginTotp").value = ""; $("loginOtpUrl").value = otpUrl; }
-  if (totpSecret && otpUrl) { renderLoginStatus({ phase: "failed", message: "本地 TOTP Setup Key 和第三方验证码链接只能选择一种。", running: false, credentials: { saved: false, persistent_supported: true } }); return; }
-  if (totpSecret) {
-    const compact = totpSecret.replace(/[\s-]+/g, "").toUpperCase();
-    if (/^\d{6}$/.test(compact)) { renderLoginStatus({ phase: "failed", message: "这里需要 TOTP Setup Key，不是当前 6 位动态验证码。请留空后在 GitHub 页面手工输入验证码，或填写 Base32 setup key。", running: false, credentials: { saved: false, persistent_supported: true } }); return; }
-    if (!/^otpauth:\/\//i.test(totpSecret) && (!/^[A-Z2-7]+=*$/.test(compact) || compact.replace(/=+$/, "").length < 16)) { renderLoginStatus({ phase: "failed", message: "TOTP Setup Key 格式无效；应为 Base32 字符串或 otpauth:// URI。也可以留空后手工输入动态验证码。", running: false, credentials: { saved: false, persistent_supported: true } }); return; }
-  }
-  if (otpUrl) {
-    try {
-      const parsed = new URL(otpUrl);
-      if (parsed.protocol !== "https:" || parsed.hostname !== "kloping.top" || parsed.port || parsed.pathname.replace(/\/$/, "") !== "/api/2fa0" || !parsed.searchParams.get("secret")) throw new Error("invalid");
-    } catch { renderLoginStatus({ phase: "failed", message: "第三方验证码链接仅支持 https://kloping.top/api/2fa0?secret=...", running: false, credentials: { saved: false, persistent_supported: true } }); return; }
-  }
+  if (creating && !username) { renderLoginStatus({ phase: "failed", message: "添加账号必须填写 Devin 登录邮箱。", running: false, credentials: { saved: false, persistent_supported: !$("rememberLoginCredentials").disabled } }); $("loginUsername").focus(); return; }
+  if (creating && !password) { renderLoginStatus({ phase: "failed", message: "添加账号必须填写 Devin 密码；也可以选择打开浏览器手动登录。", running: false, credentials: { saved: false, persistent_supported: !$("rememberLoginCredentials").disabled } }); $("loginPassword").focus(); return; }
   const body = { remember: $("rememberLoginCredentials").checked, timeout_s: 300 };
   if (username) body.username = username;
   if (password) body.password = password;
-  if (totpSecret) body.totp_secret = totpSecret;
-  if (otpUrl) body.otp_url = otpUrl;
   $("startAssistedLogin").disabled = true;
   try {
     const endpoint = creating ? "/v1/providers/devin/accounts/onboard" : `/v1/providers/devin/accounts/${encodeURIComponent(account)}/login`;
@@ -466,7 +463,7 @@ async function startAssistedLogin() {
       $("loginDialogAccount").textContent = data.account;
       $("loginUsername").placeholder = "留空可使用已保存凭据或完全手动登录";
     }
-    $("loginPassword").value = ""; $("loginTotp").value = ""; $("loginOtpUrl").value = "";
+    $("loginPassword").value = "";
     renderLoginStatus(data); toast(creating ? `${data.account} 已创建并启动辅助登录` : `${data.account} 辅助登录已启动`); await loadAccounts(false); await refreshLoginStatus(true);
   } catch (error) {
     $("startAssistedLogin").disabled = false;
@@ -492,7 +489,7 @@ async function cancelAssistedLogin() {
 }
 
 async function deleteLoginCredentials() {
-  if (!state.loginAccount || !window.confirm(`删除 ${state.loginAccount} 已加密保存的 GitHub 凭据？浏览器 Profile 和现有 Cookie 不受影响。`)) return;
+  if (!state.loginAccount || !window.confirm(`删除 ${state.loginAccount} 已加密保存的 Devin 凭据？浏览器 Profile 和现有 Cookie 不受影响。`)) return;
   try {
     await api(`/v1/providers/devin/accounts/${encodeURIComponent(state.loginAccount)}/credentials`, { method: "DELETE" });
     toast("已保存凭据已删除"); await refreshLoginStatus(false);
@@ -508,7 +505,7 @@ async function openLoginBrowser() {
     let account = state.loginAccount;
     if (creating) {
       const username = $("loginUsername").value.trim();
-      if (!username) { toast("请先填写 GitHub 用户名作为账号 ID", true); $("loginUsername").focus(); return; }
+      if (!username) { toast("请先填写 Devin 登录邮箱以生成账号 ID", true); $("loginUsername").focus(); return; }
       const created = await api("/v1/providers/devin/accounts", { method: "POST", body: JSON.stringify({ username }) });
       account = created.id;
       state.loginCreating = false;
@@ -527,6 +524,135 @@ async function openLoginBrowser() {
 
 async function addAccount() {
   openNewAccountDialog();
+}
+
+function maskBatchEmail(email) {
+  const [local, domain] = email.split("@", 2);
+  return `${local.slice(0, 1)}***@${domain}`;
+}
+
+function parseBatchAccounts(raw) {
+  const entries = [];
+  const errors = [];
+  const seen = new Set();
+  raw.split(/\r?\n/).forEach((source, index) => {
+    const line = source.trim();
+    if (!line) return;
+    const separator = line.indexOf("----");
+    const email = separator >= 0 ? line.slice(0, separator).trim() : "";
+    const password = separator >= 0 ? line.slice(separator + 4).trim() : "";
+    const key = email.toLowerCase();
+    if (separator < 0) errors.push(`第 ${index + 1} 行缺少 ---- 分隔符`);
+    else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) errors.push(`第 ${index + 1} 行邮箱格式无效`);
+    else if (!password || password.length > 1024) errors.push(`第 ${index + 1} 行密码为空或过长`);
+    else if (seen.has(key)) errors.push(`第 ${index + 1} 行邮箱重复`);
+    else { seen.add(key); entries.push({ line: index + 1, email, password }); }
+  });
+  if (entries.length > 100) errors.push("单次最多添加 100 个账号");
+  if (!entries.length && !errors.length) errors.push("请至少输入一个账号");
+  return { entries, errors };
+}
+
+function renderBatchResult(entry, phase, message = "") {
+  let row = $(`batchAccountResult${entry.line}`);
+  if (!row) {
+    row = document.createElement("div"); row.id = `batchAccountResult${entry.line}`; row.className = "batch-account-result";
+    const line = document.createElement("span"); line.textContent = `#${entry.line}`;
+    const email = document.createElement("span"); email.className = "mono"; email.textContent = maskBatchEmail(entry.email);
+    const status = document.createElement("span"); status.className = "batch-result-phase";
+    const detail = document.createElement("span"); detail.className = "batch-result-message muted";
+    row.append(line, email, status, detail); $("batchAccountResults").append(row);
+  }
+  const phaseTarget = row.querySelector(".batch-result-phase"); phaseTarget.replaceChildren(badge(phase));
+  row.querySelector(".batch-result-message").textContent = message;
+}
+
+function openBatchAccountDialog() {
+  if (state.batchRunning) return;
+  $("batchAccountInput").value = "";
+  $("rememberBatchCredentials").checked = false;
+  $("batchAccountResults").replaceChildren();
+  $("batchAccountSummary").textContent = "尚未开始";
+  $("batchAccountDialog").showModal();
+  $("batchAccountInput").focus();
+}
+
+function closeBatchAccountDialog() {
+  if (state.batchRunning) { toast("请先停止批量任务", true); return; }
+  $("batchAccountInput").value = "";
+  $("batchAccountResults").replaceChildren();
+  if ($("batchAccountDialog").open) $("batchAccountDialog").close();
+}
+
+async function startBatchAccounts() {
+  if (state.batchRunning) return;
+  const { entries, errors } = parseBatchAccounts($("batchAccountInput").value);
+  if (errors.length) {
+    $("batchAccountSummary").textContent = errors.slice(0, 8).join("；");
+    return;
+  }
+  const remember = $("rememberBatchCredentials").checked;
+  $("batchAccountInput").value = "";
+  $("batchAccountResults").replaceChildren();
+  state.batchRunning = true; state.batchCancel = false; state.batchCurrentAccount = "";
+  $("startBatchAccounts").disabled = true; $("cancelBatchAccounts").disabled = false; $("closeBatchAccounts").disabled = true;
+  let completed = 0; let failed = 0;
+  try {
+    for (const entry of entries) {
+      if (state.batchCancel) break;
+      renderBatchResult(entry, "queued", "正在创建账号");
+      try {
+        const started = await api("/v1/providers/devin/accounts/onboard", {
+          method: "POST",
+          body: JSON.stringify({ username: entry.email, password: entry.password, remember, timeout_s: 300 }),
+        });
+        entry.password = "";
+        state.batchCurrentAccount = started.account;
+        renderBatchResult(entry, "running", `${started.account} · 正在登录`);
+        let status = started;
+        while (!state.batchCancel && status.running) {
+          await delay(1200);
+          status = await api(`/v1/providers/devin/accounts/${encodeURIComponent(started.account)}/login`);
+          renderBatchResult(entry, status.phase || "running", `${started.account} · ${status.message || "正在登录"}`);
+        }
+        if (state.batchCancel) {
+          try { await api(`/v1/providers/devin/accounts/${encodeURIComponent(started.account)}/login/cancel`, { method: "POST" }); } catch {}
+          renderBatchResult(entry, "cancelled", `${started.account} · 批量任务已停止`);
+          break;
+        }
+        if (status.phase === "authenticated") {
+          completed += 1; renderBatchResult(entry, "authenticated", `${started.account} · 登录成功`);
+        } else {
+          failed += 1; renderBatchResult(entry, "failed", `${started.account} · ${status.message || status.phase || "登录失败"}`);
+        }
+      } catch (error) {
+        entry.password = "";
+        failed += 1; renderBatchResult(entry, "failed", error.message);
+      } finally {
+        entry.password = "";
+        state.batchCurrentAccount = "";
+      }
+      $("batchAccountSummary").textContent = `共 ${entries.length} 个 · 成功 ${completed} · 失败 ${failed} · 剩余 ${entries.length - completed - failed}`;
+      await loadAccounts(false);
+    }
+  } finally {
+    entries.forEach((entry) => { entry.password = ""; });
+    state.batchRunning = false; state.batchCurrentAccount = "";
+    $("startBatchAccounts").disabled = false; $("cancelBatchAccounts").disabled = true; $("closeBatchAccounts").disabled = false;
+    const stopped = state.batchCancel ? " · 已停止" : "";
+    $("batchAccountSummary").textContent = `共 ${entries.length} 个 · 成功 ${completed} · 失败 ${failed}${stopped}`;
+    await loadAccounts(false);
+  }
+}
+
+async function cancelBatchAccounts() {
+  if (!state.batchRunning) return;
+  state.batchCancel = true;
+  $("cancelBatchAccounts").disabled = true;
+  $("batchAccountSummary").textContent = "正在停止当前登录任务…";
+  if (state.batchCurrentAccount) {
+    try { await api(`/v1/providers/devin/accounts/${encodeURIComponent(state.batchCurrentAccount)}/login/cancel`, { method: "POST" }); } catch {}
+  }
 }
 
 async function stopAccount(account) {
@@ -1035,6 +1161,11 @@ $("exportRequestsCsv").addEventListener("click", () => downloadRequests("csv"));
 $("exportRequestsJson").addEventListener("click", () => downloadRequests("json"));
 $("refreshAccounts").addEventListener("click", () => loadAccounts(false));
 $("addAccount").addEventListener("click", addAccount);
+$("batchAddAccounts").addEventListener("click", openBatchAccountDialog);
+$("startBatchAccounts").addEventListener("click", startBatchAccounts);
+$("cancelBatchAccounts").addEventListener("click", cancelBatchAccounts);
+$("closeBatchAccounts").addEventListener("click", closeBatchAccountDialog);
+$("batchAccountDialog").addEventListener("cancel", (event) => { event.preventDefault(); closeBatchAccountDialog(); });
 $("startAssistedLogin").addEventListener("click", startAssistedLogin);
 $("cancelAssistedLogin").addEventListener("click", cancelAssistedLogin);
 $("deleteLoginCredentials").addEventListener("click", deleteLoginCredentials);

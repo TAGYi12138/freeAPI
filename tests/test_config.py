@@ -26,11 +26,11 @@ def test_duplicate_username_gets_readable_time_suffix() -> None:
 
 
 def test_account_alias_requires_a_usable_username() -> None:
-    with pytest.raises(ValueError, match="username is required"):
+    with pytest.raises(ValueError, match="login email is required"):
         account_alias_from_username("@@@", [])
 
 
-def test_account_alias_supports_full_github_username_plus_timestamp() -> None:
+def test_account_alias_supports_long_login_name_plus_timestamp() -> None:
     username = "a" * 39
     duplicate = account_alias_from_username(
         username, [username], now=datetime(2026, 7, 17, 12, 34, 56)

@@ -1,4 +1,4 @@
-"""Safely discover the real Devin -> GitHub login flow.
+"""Safely discover the real Devin login flow.
 
 This visible-browser capture intentionally records *metadata only*:
 
@@ -290,7 +290,7 @@ async def run_capture(
 
     async def wait_for_user() -> None:
         prompt = (
-            "\n请在浏览器中完成一次 Devin -> GitHub 登录。成功回到 Devin 后，"
+            "\n请在浏览器中完成一次 Devin 登录。成功进入 Devin 主界面后，"
             "回到这里按 Enter 停止抓包。\n"
         )
         print(prompt, flush=True)

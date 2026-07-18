@@ -165,7 +165,7 @@ class CredentialVault:
 
     def save(self, account: str, credentials: DevinCredentials) -> None:
         if not credentials.username.strip() or not credentials.password:
-            raise CredentialError("GitHub username and password are required")
+            raise CredentialError("Devin email and password are required")
         normalized_totp = normalize_totp_secret(credentials.totp_secret)
         payload = json.dumps(
             {

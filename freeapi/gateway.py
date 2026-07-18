@@ -1727,7 +1727,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if username or password:
                 if not username or not password:
                     raise CredentialError(
-                        "GitHub username and password must be provided together"
+                        "Devin email and password must be provided together"
                     )
                 credentials = DevinCredentials(
                     username=username,
@@ -1749,8 +1749,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             credentials.otp_url
                         )
                 elif totp_secret or validated_otp_url:
-                    # Allow the user to type GitHub credentials manually while
-                    # still automating only the second-factor step.
+                    # Legacy GitHub OAuth support: allow the user to type its
+                    # credentials manually while automating only the second factor.
                     credentials = DevinCredentials(
                         username="",
                         password="",

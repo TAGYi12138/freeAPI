@@ -14,6 +14,24 @@ StatusCallback = Callable[[str, str, bool], None]
 
 DEVIN_LOGIN_URL = "https://app.devin.ai/login"
 
+DEVIN_EMAIL_SELECTORS = (
+    'input[type="email"]',
+    'input[autocomplete="email"]',
+    'input[placeholder="Email address" i]',
+)
+DEVIN_PASSWORD_SELECTORS = (
+    'input[type="password"]',
+    'input[autocomplete="current-password"]',
+    'input[placeholder="Password" i]',
+)
+DEVIN_SUBMIT_SELECTORS = (
+    'button[type="submit"]',
+    'input[type="submit"]',
+)
+DEVIN_EMAIL_CODE_SELECTORS = (
+    'input[autocomplete="one-time-code"]',
+    'input[placeholder*="code" i]',
+)
 DEVIN_LOGIN_SELECTORS = (
     'button:has-text("Continue with GitHub")',
     'a:has-text("Continue with GitHub")',
@@ -171,11 +189,12 @@ async def run_assisted_login(
     *,
     timeout_s: float = 300.0,
 ) -> str:
-    """Assist the normal Devin -> GitHub OAuth browser flow.
+    """Assist Devin's email/password flow, with GitHub OAuth as a fallback.
 
-    This intentionally stops at anti-bot, passkey, device-verification and SSO
-    challenges. It never attempts to bypass them and leaves the visible browser
-    open for the account owner.
+    Direct Devin login is a two-step form on ``/auth/login``: email first,
+    password second. This intentionally submits each secret at most once. It
+    stops at email-code, anti-bot, passkey, device-verification and SSO
+    challenges, leaving the visible browser open for the account owner.
     """
 
     update("opening_devin", "正在打开 Devin 登录页", False)
@@ -195,8 +214,10 @@ async def run_assisted_login(
         await page.goto(DEVIN_LOGIN_URL, wait_until="domcontentloaded")
     browser.adopt(page)
     deadline = time.monotonic() + max(30.0, timeout_s)
-    username_submitted = False
-    password_submitted = False
+    devin_email_submitted_at = 0.0
+    devin_password_submitted_at = 0.0
+    github_username_submitted = False
+    github_password_submitted = False
     totp_submitted = False
     authorize_submitted = False
     waiting_message = ""
@@ -220,6 +241,7 @@ async def run_assisted_login(
                     "登录",
                     "continue with github",
                     "sign in with github",
+                    "email address",
                 )
             )
             if (
@@ -232,13 +254,86 @@ async def run_assisted_login(
                     browser.adopt(devin_page)
                     update("authenticated", "Devin 登录成功，登录态已保存在独立 Profile", False)
                     return "authenticated"
-            login_button = await _first_visible(devin_page, DEVIN_LOGIN_SELECTORS)
-            if login_button is not None and github_page is None:
-                update("opening_github", "正在跳转 GitHub OAuth", False)
-                try:
-                    await login_button.click(timeout=3000)
-                except Exception:  # noqa: BLE001
-                    pass
+
+            email_input = await _first_visible(devin_page, DEVIN_EMAIL_SELECTORS)
+            password_input = await _first_visible(
+                devin_page, DEVIN_PASSWORD_SELECTORS
+            )
+            email_code_input = await _first_visible(
+                devin_page, DEVIN_EMAIL_CODE_SELECTORS
+            )
+
+            if email_code_input is not None:
+                waiting_message = "Devin 要求邮箱验证码，请在浏览器中输入"
+                update("waiting_human", waiting_message, True)
+            elif email_input is not None and not devin_email_submitted_at:
+                if credentials is None or not credentials.username:
+                    waiting_message = "请在浏览器中输入 Devin 登录邮箱"
+                    update("waiting_human", waiting_message, True)
+                else:
+                    update("submitting_email", "正在填写 Devin 登录邮箱", False)
+                    await email_input.fill(credentials.username)
+                    submit = await _first_visible(devin_page, DEVIN_SUBMIT_SELECTORS)
+                    if submit is not None:
+                        await submit.click(timeout=3000)
+                        devin_email_submitted_at = time.monotonic()
+                        update(
+                            "waiting_password",
+                            "登录邮箱已提交，正在等待 Devin 密码页",
+                            False,
+                        )
+                        await asyncio.sleep(1.0)
+            elif password_input is not None and not devin_password_submitted_at:
+                if credentials is None or not credentials.password:
+                    waiting_message = "请在浏览器中输入 Devin 密码"
+                    update("waiting_human", waiting_message, True)
+                else:
+                    update(
+                        "submitting_credentials",
+                        "正在提交 Devin 登录信息",
+                        False,
+                    )
+                    await password_input.fill(credentials.password)
+                    submit = await _first_visible(devin_page, DEVIN_SUBMIT_SELECTORS)
+                    if submit is not None:
+                        await submit.click(timeout=3000)
+                        devin_password_submitted_at = time.monotonic()
+                        update(
+                            "waiting_callback",
+                            "登录信息已提交，正在等待 Devin 完成登录",
+                            False,
+                        )
+                        await asyncio.sleep(1.5)
+            elif (
+                email_input is not None
+                and devin_email_submitted_at
+                and time.monotonic() - devin_email_submitted_at > 3.0
+            ):
+                waiting_message = "Devin 未接受登录邮箱，请在浏览器中检查或人工继续"
+                update("waiting_human", waiting_message, True)
+            elif (
+                password_input is not None
+                and devin_password_submitted_at
+                and time.monotonic() - devin_password_submitted_at > 3.0
+            ):
+                # Never retry a password automatically: repeated failures can
+                # trigger account lockout or an anti-bot challenge.
+                waiting_message = "Devin 未接受登录信息，请在浏览器中检查或人工继续"
+                update("waiting_human", waiting_message, True)
+
+            # Older accounts may still expose GitHub OAuth. Keep it as a
+            # compatibility fallback, but never choose it while the direct
+            # Devin credential form is visible.
+            if email_input is None and password_input is None:
+                login_button = await _first_visible(
+                    devin_page, DEVIN_LOGIN_SELECTORS
+                )
+                if login_button is not None and github_page is None:
+                    update("opening_github", "正在跳转 GitHub OAuth", False)
+                    try:
+                        await login_button.click(timeout=3000)
+                    except Exception:  # noqa: BLE001
+                        pass
 
         if github_page is not None:
             body = await _body_text(github_page)
@@ -264,16 +359,16 @@ async def run_assisted_login(
                 await asyncio.sleep(0.75)
                 continue
 
-            if username_input is not None and not username_submitted:
+            if username_input is not None and not github_username_submitted:
                 if credentials is None or not credentials.username:
                     waiting_message = "请在浏览器中输入 GitHub 账号"
                     update("waiting_human", waiting_message, True)
                 else:
                     update("submitting_credentials", "正在填写 GitHub 账号", False)
                     await username_input.fill(credentials.username)
-                    username_submitted = True
+                    github_username_submitted = True
 
-            if password_input is not None and not password_submitted:
+            if password_input is not None and not github_password_submitted:
                 if credentials is None or not credentials.password:
                     waiting_message = "请在浏览器中输入 GitHub 密码"
                     update("waiting_human", waiting_message, True)
@@ -283,15 +378,15 @@ async def run_assisted_login(
                     submit = await _first_visible(github_page, GITHUB_SUBMIT_SELECTORS)
                     if submit is not None:
                         await submit.click(timeout=3000)
-                        password_submitted = True
+                        github_password_submitted = True
                         await asyncio.sleep(1.5)
 
             # GitHub may ask for the username and password on separate screens.
             if (
                 username_input is not None
-                and username_submitted
+                and github_username_submitted
                 and password_input is None
-                and not password_submitted
+                and not github_password_submitted
             ):
                 submit = await _first_visible(github_page, GITHUB_SUBMIT_SELECTORS)
                 if submit is not None:
@@ -352,7 +447,7 @@ async def run_assisted_login(
 
             remaining_password = (
                 await _first_visible(github_page, GITHUB_PASSWORD_SELECTORS)
-                if password_submitted
+                if github_password_submitted
                 else None
             )
             if remaining_password is not None:

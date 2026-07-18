@@ -45,6 +45,12 @@
 .login-status-meta, .login-security-note { color: var(--dim); font-size: 11px; margin-top: 6px; }
 .login-security-note { padding: 10px 12px; margin: 15px 0; border-left: 2px solid var(--accent); background: #6366f10d; }
 .login-actions { flex-wrap: wrap; }
+.batch-account-dialog { width: min(720px, calc(100vw - 28px)); }
+.batch-account-dialog textarea { min-height: 210px; resize: vertical; font-family: var(--mono); }
+.batch-account-results { display: grid; gap: 7px; max-height: 240px; overflow-y: auto; margin-bottom: 16px; }
+.batch-account-result { display: grid; grid-template-columns: 42px minmax(150px, 1fr) 92px minmax(160px, 1.4fr); gap: 8px; align-items: center; padding: 8px 10px; background: var(--surface2); border: 1px solid var(--border); border-radius: 7px; font-size: 11px; }
+.batch-account-result .mono { overflow-wrap: anywhere; }
+@media (max-width: 700px) { .batch-account-result { grid-template-columns: 36px 1fr; } }
 .drawer-summary { padding: 16px 18px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; border-bottom: 1px solid var(--border); }
 .drawer-summary div { padding: 10px; background: var(--surface2); border-radius: 7px; }
 .drawer-summary small { display: block; color: var(--dim); }

@@ -178,14 +178,20 @@ class Worker:
         else:
             page = await self.browser.page()
         keep_open = False
+        preserve_browser = False
         try:
             await self._converse(job, page)
         except AdapterError as error:
+            preserve_browser = error.state in {
+                JobState.LOGIN_REQUIRED,
+                JobState.HUMAN_ACTION_REQUIRED,
+            }
             # Leave the tab showing the provider's login wall so the user can
             # sign in there, unless a working tab already sits on the site.
             if (
                 job.fresh_tab
-                and error.state == JobState.LOGIN_REQUIRED
+                and error.state
+                in {JobState.LOGIN_REQUIRED, JobState.HUMAN_ACTION_REQUIRED}
                 and not page.is_closed()
                 and self.browser.current_page is None
             ):
@@ -203,6 +209,15 @@ class Worker:
                     await page.close()
                 except Exception:  # noqa: BLE001
                     pass
+            # Keep the context only while another queued request can reuse it,
+            # or while the account owner must interact with a login/challenge.
+            # Closing only the final page of a persistent context creates a new
+            # about:blank tab, so idle cleanup must stop the whole context.
+            if job.fresh_tab and not preserve_browser and self._queue.empty():
+                try:
+                    await self.browser.stop()
+                except Exception:  # noqa: BLE001
+                    logger.exception("browser auto-close failed for job %s", job.id)
 
     async def account_usage(self) -> dict[str, Any]:
         getter = getattr(self.adapter, "get_account_usage", None)
@@ -236,6 +251,10 @@ class Worker:
                         await page.close()
                     except Exception:  # noqa: BLE001
                         pass
+                try:
+                    await self.browser.stop()
+                except Exception:  # noqa: BLE001
+                    logger.exception("browser auto-close failed after account usage")
 
     async def open_provider_page(self) -> str:
         """Open the provider in this worker's browser without racing a job."""
@@ -270,7 +289,7 @@ class Worker:
         from .devin_login import run_assisted_login
 
         async with self._browser_operation_lock:
-            return await run_assisted_login(
+            result = await run_assisted_login(
                 self.browser,
                 self.adapter,
                 credentials,
@@ -278,6 +297,12 @@ class Worker:
                 cancel_event,
                 timeout_s=timeout_s,
             )
+            if result == "authenticated":
+                try:
+                    await self.browser.stop()
+                except Exception:  # noqa: BLE001
+                    logger.exception("browser auto-close failed after Devin login")
+            return result
 
     async def _converse(self, job: Job, page: Any) -> None:
         settings = self.settings

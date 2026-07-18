@@ -41,7 +41,17 @@ async def main() -> None:
         update("authenticated", "E2E 登录成功", False)
         return "authenticated"
 
+    async def fake_account_usage(self):
+        return {
+            "object": "provider.account_usage",
+            "provider": "devin",
+            "currency": "USD",
+            "remaining_balance": 12.34,
+            "plan": "free",
+        }
+
     Worker.assisted_login = fake_assisted_login
+    Worker.account_usage = fake_account_usage
     app = create_app(
         Settings(
             host="127.0.0.1",
@@ -67,7 +77,7 @@ async def main() -> None:
 
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch(headless=True)
-            page = await browser.new_page()
+            page = await browser.new_page(viewport={"width": 1600, "height": 1200})
             await page.goto(f"http://127.0.0.1:{port}/")
             await expect(page).to_have_title("freeAPI 控制台")
             await expect(page.locator("#serviceText")).to_contain_text("运行中")
@@ -97,6 +107,11 @@ async def main() -> None:
 
             await page.locator('[data-page="accounts"]').click()
             await expect(page.locator("#accountsTable")).to_contain_text("default")
+            default_row = page.locator("#accountsTable tr").filter(has_text="default")
+            await default_row.get_by_role("button", name="刷新额度").click()
+            await expect(default_row).to_contain_text("$12.34")
+            await expect(page.locator("#accountSummary")).to_contain_text("$12.34")
+            await expect(page.locator("#accountSummary")).to_contain_text("1/1 个账号")
             await page.locator("#accountsTable").get_by_role(
                 "button", name="辅助登录"
             ).click()
@@ -105,10 +120,9 @@ async def main() -> None:
             await expect(page.locator("#rememberLoginCredentials")).to_be_visible()
             await page.locator("#loginUsername").fill("octocat@example.com")
             await page.locator("#loginPassword").fill("not-submitted")
-            await page.locator("#loginTotp").fill("123456")
             await page.locator("#startAssistedLogin").click()
             await expect(page.locator("#loginStatusCard")).to_contain_text(
-                "不是当前 6 位动态验证码"
+                "E2E 登录成功"
             )
             await page.locator("#closeLoginDialog").click()
 
@@ -132,6 +146,24 @@ async def main() -> None:
                 re.compile(r"octocat-\d{8}-\d{6}")
             )
             await page.locator("#closeLoginDialog").click()
+
+            await page.locator("#batchAddAccounts").click()
+            await expect(page.locator("#batchAccountDialog")).to_be_visible()
+            await page.locator("#batchAccountInput").fill(
+                "alpha@example.com----batch-secret-one\n"
+                "beta@example.com----batch-secret-two"
+            )
+            await page.locator("#startBatchAccounts").click()
+            await expect(page.locator("#batchAccountInput")).to_have_value("")
+            await expect(page.locator("#batchAccountSummary")).to_contain_text(
+                "成功 2"
+            )
+            await expect(page.locator("#batchAccountResults")).not_to_contain_text(
+                "batch-secret"
+            )
+            await expect(page.locator("#accountsTable")).to_contain_text("alpha")
+            await expect(page.locator("#accountsTable")).to_contain_text("beta")
+            await page.locator("#closeBatchAccounts").click()
 
             await page.locator('[data-page="system"]').click()
             await expect(page.locator("#systemDetails")).to_contain_text("Schema 版本")
