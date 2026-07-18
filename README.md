@@ -1,5 +1,11 @@
 # freeAPI
 
+> **免责声明：** 本项目是实验性、非官方工具，通过浏览器自动化驱动 DeepSeek、GLM、MiniMax、百炼和 Devin 等第三方 AI 网页，可能违反相关平台的服务条款。仅供个人学习和研究使用，使用风险由你自行承担。本项目不隶属于任何被集成的服务方。
+>
+> **Disclaimer:** This is an experimental, unofficial tool that uses browser automation to drive third-party AI websites, including DeepSeek, GLM, MiniMax, Bailian, and Devin. This may violate their terms of service. For personal learning and research only; use it at your own risk. This project is not affiliated with any integrated service provider.
+
+[English](README.en.md) | 简体中文
+
 freeAPI 是一个本地、单用户的 AI 网页自动化网关实验项目。
 
 ## 当前状态
@@ -292,9 +298,11 @@ freeapi serve --adapter devin \
 
 如果 Devin 更新了登录页面，运行专用的可视登录发现脚本并手动登录一次：
 
-```powershell
+```bash
 python scripts/devin_login_capture.py
 ```
+
+该脚本支持 macOS、Linux 和 Windows。
 
 成功回到 Devin 后在终端按 Enter。结果写入已被 Git 忽略的
 `scripts/devin_login_capture.jsonl`。该脚本只记录脱敏后的导航、document/XHR/fetch
@@ -484,6 +492,10 @@ powershell -ExecutionPolicy Bypass -File scripts\upgrade_windows.ps1
   仅在你信任服务提供方时启用。链接或聊天记录泄露后应立即重新配置上游 2FA。
 - 应遵守目标网站服务协议、页面规则和对应模型条款。
 - 如果目标只是稳定调用模型，应优先使用阿里云百炼官方 API。
+
+## 许可证
+
+本项目基于 MIT License，详见 [LICENSE](LICENSE) 文件。Copyright (c) 2026 TAGYi12138。
 
 设计和调研：
 
