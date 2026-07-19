@@ -8,6 +8,8 @@ __pycache__/
 .freeapi/
 scripts/*_capture.jsonl
 scripts/devin_login_capture*.jsonl
+scripts/devin_token_lifetime_probe*.jsonl
+scripts/web_token_lifetime_probe*.jsonl
 playwright-report/
 test-results/
 compat-report.json

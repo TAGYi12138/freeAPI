@@ -12,8 +12,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from playwright.async_api import Page
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import Page, async_playwright
 
+from ..direct import DirectAuthExpired, DirectProtocolRequired, DirectUnavailable
 from ..state import JobState
 from .bailian import materialize_image
 from .base import (
@@ -23,6 +25,7 @@ from .base import (
     AdapterOutcome,
     DeltaCallback,
     ProviderAdapter,
+    SubmittedCallback,
 )
 
 DEVIN_URL = "https://app.devin.ai/"
@@ -280,6 +283,16 @@ class _PageState:
     baseline_status_event_id: str = ""
 
 
+@dataclass(frozen=True)
+class _DirectCredentials:
+    authorization: str
+    org_id: str
+    cookies: list[dict[str, Any]]
+    username: str
+    user_id: str
+    user_agent: str
+
+
 def build_rich_content(
     text: str, attachments: list[dict[str, Any]]
 ) -> tuple[str, list[dict[str, Any]]]:
@@ -306,9 +319,211 @@ class DevinAdapter(ProviderAdapter):
     target_url = DEVIN_URL
     url_fragment = "app.devin.ai"
     known_models = KNOWN_MODELS
+    supports_direct = True
 
     def __init__(self) -> None:
         self._states: dict[int, _PageState] = {}
+        self._direct_credentials: _DirectCredentials | None = None
+        self._direct_protocol_blocked = False
+
+    async def capture_direct_credentials(self, page: Page) -> None:
+        state = await self._bootstrap(page)
+        captured = await page.evaluate(
+            """() => {
+              const s = window.__freeapiDevin || {};
+              return {
+                authorization: String(s.auth || ''),
+                orgId: String(s.orgId || ''),
+                userAgent: navigator.userAgent || '',
+              };
+            }"""
+        )
+        authorization = str((captured or {}).get("authorization") or "")
+        org_id = str((captured or {}).get("orgId") or "")
+        if not authorization or not org_id:
+            return
+        cookies = await page.context.cookies(DEVIN_URL)
+        self._direct_credentials = _DirectCredentials(
+            authorization=authorization,
+            org_id=org_id,
+            cookies=cookies,
+            username=state.username,
+            user_id=state.user_id,
+            user_agent=str((captured or {}).get("userAgent") or ""),
+        )
+
+    def invalidate_direct_credentials(self) -> None:
+        self._direct_credentials = None
+
+    async def direct_converse(
+        self,
+        text: str,
+        on_submitted: SubmittedCallback,
+        on_delta: DeltaCallback,
+        cancel_event: asyncio.Event,
+        model_param: dict[str, Any] | None,
+        images: list[str] | None,
+        start_timeout_s: float,
+        total_timeout_s: float,
+        poll_interval_s: float,
+    ) -> AdapterOutcome:
+        credentials = self._direct_credentials
+        if credentials is None or images or self._direct_protocol_blocked:
+            raise DirectUnavailable
+        params = model_param or {}
+        devin_id = "devin-" + uuid.uuid4().hex
+        session_id = devin_id.removeprefix("devin-")
+        message, rich_content = build_rich_content(text, [])
+        body = {
+            "devin_id": devin_id,
+            "user_message": message,
+            "username": credentials.username,
+            "snapshot_id": None,
+            "additional_args": {
+                "planning_mode": params.get("planning_mode", "automatic"),
+                "planner_type": params.get("planner_type", "fast"),
+                "devin_version_override": params.get(
+                    "devin_version_override", "devin_lite"
+                ),
+            },
+            "repos": [],
+            "tags": [],
+            "rich_content": rich_content,
+        }
+        headers = {
+            "Authorization": credentials.authorization,
+            "x-cog-org-id": credentials.org_id,
+            "Content-Type": "application/json",
+            "Origin": DEVIN_URL.rstrip("/"),
+            "Referer": DEVIN_URL,
+        }
+        async with async_playwright() as playwright:
+            client = await playwright.request.new_context(
+                base_url=DEVIN_URL,
+                extra_http_headers=headers,
+                storage_state={"cookies": credentials.cookies, "origins": []},
+                user_agent=credentials.user_agent or None,
+            )
+            try:
+                try:
+                    response = await client.post(
+                        "/api/sessions", data=body, timeout=30_000
+                    )
+                except PlaywrightError as error:
+                    raise AdapterError(
+                        JobState.FAILED,
+                        f"Devin direct session create failed: {type(error).__name__}",
+                    ) from error
+                if response.status == 401:
+                    raise DirectAuthExpired
+                if response.status == 403:
+                    self._direct_protocol_blocked = True
+                    raise DirectProtocolRequired
+                if response.status in {402, 429}:
+                    raise AdapterError(
+                        JobState.RATE_LIMITED, "Devin rate limit or quota reached"
+                    )
+                if not response.ok:
+                    raise AdapterError(
+                        JobState.FAILED,
+                        f"Devin direct session create returned HTTP {response.status}",
+                    )
+                await on_submitted()
+
+                started = time.monotonic()
+                first_activity_at: float | None = None
+                answer = ""
+                reasoning = ""
+                while True:
+                    if cancel_event.is_set():
+                        raise AdapterError(
+                            JobState.CANCELLED, "Devin direct generation cancelled"
+                        )
+                    elapsed = time.monotonic() - started
+                    if elapsed > total_timeout_s:
+                        raise AdapterError(
+                            JobState.TIMEOUT,
+                            "Devin direct response exceeded total timeout",
+                        )
+                    try:
+                        detail = await client.get(
+                            f"/api/sessions/devin-{session_id}", timeout=30_000
+                        )
+                    except PlaywrightError as error:
+                        raise AdapterError(
+                            JobState.FAILED,
+                            f"Devin direct status poll failed: {type(error).__name__}",
+                        ) from error
+                    if detail.status == 401:
+                        raise AdapterError(
+                            JobState.LOGIN_REQUIRED,
+                            "Devin credentials expired after session submission",
+                        )
+                    if detail.status == 403:
+                        raise AdapterError(
+                            JobState.HUMAN_ACTION_REQUIRED,
+                            "Devin rejected status access after session submission",
+                        )
+                    if detail.status in {402, 429}:
+                        raise AdapterError(
+                            JobState.RATE_LIMITED,
+                            "Devin rate limit or quota reached",
+                        )
+                    if not detail.ok:
+                        raise AdapterError(
+                            JobState.FAILED,
+                            f"Devin direct status returned HTTP {detail.status}",
+                        )
+                    try:
+                        envelope = await detail.json()
+                    except ValueError:
+                        envelope = None
+                    data = envelope.get("data") if isinstance(envelope, dict) else None
+                    if isinstance(data, dict):
+                        latest_status = data.get("latest_status_contents")
+                        status = (
+                            str(latest_status.get("enum") or "")
+                            if isinstance(latest_status, dict)
+                            else ""
+                        )
+                        if status:
+                            first_activity_at = first_activity_at or time.monotonic()
+                        contents = data.get("latest_message_contents")
+                        full = ""
+                        if (
+                            isinstance(contents, dict)
+                            and contents.get("type") == "devin_message"
+                            and isinstance(contents.get("message"), str)
+                        ):
+                            full = contents["message"]
+                        if full and full != answer:
+                            delta = full[len(answer):] if full.startswith(answer) else full
+                            if delta:
+                                await on_delta(delta, CHANNEL_ANSWER)
+                            answer = full
+                            first_activity_at = first_activity_at or time.monotonic()
+                        if status in {"blocked", "finished"} and answer:
+                            return AdapterOutcome(
+                                text=answer,
+                                reasoning=reasoning,
+                                completion_signal="direct_session_detail_terminal",
+                            )
+                    if first_activity_at is None and elapsed > start_timeout_s:
+                        raise AdapterError(
+                            JobState.TIMEOUT,
+                            "Devin direct response did not start",
+                        )
+                    await asyncio.sleep(max(0.2, poll_interval_s))
+            finally:
+                try:
+                    await client.post(
+                        "/api/sessions/bulk-archive",
+                        data={"archive": True, "session_ids": [devin_id]},
+                        timeout=30_000,
+                    )
+                except PlaywrightError:
+                    pass
+                await client.dispose()
 
     def _state(self, page: Page) -> _PageState:
         key = id(page)

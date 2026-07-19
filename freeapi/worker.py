@@ -10,6 +10,7 @@ from typing import Any
 from .adapters.base import AdapterError, ProviderAdapter
 from .browser import BrowserController
 from .config import MAX_QUEUE_SIZE, Settings
+from .direct import DirectAuthExpired, DirectProtocolRequired, DirectUnavailable
 from .state import JobState, is_terminal
 from .store import Store
 
@@ -161,6 +162,38 @@ class Worker:
             await self._execute_locked(job)
 
     async def _execute_locked(self, job: Job) -> None:
+        if job.fresh_tab and getattr(self.adapter, "supports_direct", False):
+            submitted = False
+            try:
+                submitted = await self._converse_direct(job)
+                if submitted:
+                    return
+            except DirectUnavailable:
+                pass
+            except DirectAuthExpired as error:
+                if submitted:
+                    raise AdapterError(
+                        JobState.LOGIN_REQUIRED,
+                        "credentials expired after direct submission; request was not replayed",
+                    ) from error
+                self.adapter.invalidate_direct_credentials()
+                logger.info(
+                    "job=%s adapter=%s direct credentials rejected; refreshing via browser",
+                    job.id,
+                    self.adapter.adapter_id,
+                )
+            except DirectProtocolRequired as error:
+                if submitted:
+                    raise AdapterError(
+                        JobState.FAILED,
+                        "provider rejected direct protocol after submission; request was not replayed",
+                    ) from error
+                logger.info(
+                    "job=%s adapter=%s requires browser-generated request metadata",
+                    job.id,
+                    self.adapter.adapter_id,
+                )
+
         self._set_state(job, JobState.PREPARING_BROWSER)
         try:
             await self.browser.start()
@@ -321,6 +354,10 @@ class Worker:
         if job.cancel_event.is_set():
             raise AdapterError(JobState.CANCELLED, "cancelled before typing")
 
+        # Keep only an in-memory snapshot. The persistent browser profile
+        # remains the source of truth and is reopened if the snapshot expires.
+        await self.adapter.capture_direct_credentials(page)
+
         self._set_state(job, JobState.TYPING)
         await self.adapter.send_message(
             page,
@@ -363,6 +400,70 @@ class Worker:
             },
         )
         self._set_state(job, JobState.COMPLETED)
+
+    async def _converse_direct(self, job: Job) -> bool:
+        """Try one stateless turn without launching Chromium.
+
+        ``False`` means no request was accepted and the caller may safely use
+        the browser fallback. Once ``on_submitted`` runs, failures are never
+        replayed automatically because the provider may already be working.
+        """
+        settings = self.settings
+        submitted = False
+        started = False
+
+        async def on_submitted() -> None:
+            nonlocal submitted
+            if submitted:
+                return
+            submitted = True
+            self._set_state(job, JobState.SUBMITTED)
+            self._set_state(job, JobState.WAITING_FOR_RESPONSE)
+
+        async def on_delta(delta: str, channel: str) -> None:
+            nonlocal started
+            if not submitted:
+                await on_submitted()
+            if not started:
+                started = True
+                self._set_state(job, JobState.STREAMING)
+                self._emit(job, "response.started", {})
+            self._emit(job, "response.delta", {"text": delta, "channel": channel})
+
+        try:
+            outcome = await self.adapter.direct_converse(
+                job.text,
+                on_submitted,
+                on_delta,
+                job.cancel_event,
+                model_param=job.options.get("model_param"),
+                images=job.options.get("images"),
+                start_timeout_s=settings.response_start_timeout_s,
+                total_timeout_s=settings.response_total_timeout_s,
+                poll_interval_s=settings.poll_interval_s,
+            )
+        except (DirectUnavailable, DirectAuthExpired, DirectProtocolRequired):
+            if submitted:
+                raise AdapterError(
+                    JobState.FAILED,
+                    "direct request may have been accepted; automatic replay was suppressed",
+                )
+            raise
+        if not submitted:
+            raise DirectProtocolRequired
+        job.final_text = outcome.text
+        job.final_reasoning = outcome.reasoning
+        self._emit(
+            job,
+            "response.completed",
+            {
+                "text": outcome.text,
+                "reasoning": outcome.reasoning,
+                "completion_signal": outcome.completion_signal,
+            },
+        )
+        self._set_state(job, JobState.COMPLETED)
+        return True
 
     def _set_state(
         self,

@@ -16,6 +16,7 @@ CHANNEL_REASONING = "reasoning"
 
 # on_delta(text, channel) — channel is one of CHANNEL_ANSWER / CHANNEL_REASONING.
 DeltaCallback = Callable[[str, str], Awaitable[None]]
+SubmittedCallback = Callable[[], Awaitable[None]]
 
 
 class AdapterError(Exception):
@@ -41,6 +42,7 @@ class ProviderAdapter(ABC):
     # working tab) and the OpenAI-visible model names this adapter serves.
     url_fragment: str = ""
     known_models: list[str] = []
+    supports_direct: bool = False
 
     @classmethod
     def build_options(cls, model: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -51,6 +53,35 @@ class ProviderAdapter(ABC):
     def target_url_for(self, options: dict[str, Any] | None) -> str:
         """URL to open for a job; adapters may vary it per job options."""
         return self.target_url
+
+    async def capture_direct_credentials(self, page: Page) -> None:
+        """Capture short-lived credentials in memory after browser readiness.
+
+        Adapters with a browserless transport override this. The default is a
+        no-op so browser-only providers keep their current behaviour.
+        """
+        return
+
+    def invalidate_direct_credentials(self) -> None:
+        """Forget a rejected in-memory credential snapshot."""
+        return
+
+    async def direct_converse(
+        self,
+        text: str,
+        on_submitted: SubmittedCallback,
+        on_delta: DeltaCallback,
+        cancel_event: asyncio.Event,
+        model_param: dict[str, Any] | None,
+        images: list[str] | None,
+        start_timeout_s: float,
+        total_timeout_s: float,
+        poll_interval_s: float,
+    ) -> AdapterOutcome:
+        """Send and observe one stateless turn without starting a browser."""
+        from ..direct import DirectUnavailable
+
+        raise DirectUnavailable
 
     @abstractmethod
     async def detect_page(self, page: Page) -> bool:

@@ -2,8 +2,9 @@ import asyncio
 
 import pytest
 
-from freeapi.adapters.base import AdapterError
+from freeapi.adapters.base import AdapterError, AdapterOutcome
 from freeapi.config import Settings
+from freeapi.direct import DirectAuthExpired, DirectUnavailable
 from freeapi.state import JobState
 from freeapi.store import Store
 from freeapi.worker import Job, Worker
@@ -28,9 +29,10 @@ class FakeBrowser:
         self._page: FakePage | None = None
         self.new_pages: list[FakePage] = []
         self.stop_calls = 0
+        self.start_calls = 0
 
     async def start(self) -> None:
-        pass
+        self.start_calls += 1
 
     async def page(self) -> FakePage:
         if self._page is None or self._page.is_closed():
@@ -210,3 +212,110 @@ def test_successful_assisted_login_closes_entire_browser(tmp_path, monkeypatch):
     )
     assert result == "authenticated"
     assert browser.stop_calls == 1
+
+
+def make_direct_worker(tmp_path, adapter) -> tuple[Worker, FakeBrowser]:
+    browser = FakeBrowser()
+    worker = Worker(
+        Settings(profile_dir=tmp_path / "profile", db_path=tmp_path / "db.sqlite"),
+        browser,  # type: ignore[arg-type]
+        adapter,
+        Store(tmp_path / "db.sqlite"),
+    )
+    return worker, browser
+
+
+def test_direct_success_does_not_start_browser(tmp_path):
+    class DirectAdapter:
+        adapter_id = "direct"
+        supports_direct = True
+
+        async def direct_converse(self, _text, on_submitted, on_delta, *_args, **_kwargs):
+            await on_submitted()
+            await on_delta("OK", "answer")
+            return AdapterOutcome("OK", "direct")
+
+    worker, browser = make_direct_worker(tmp_path, DirectAdapter())
+
+    async def go() -> Job:
+        job = Job(id="direct-ok", session_id="s1", text="hi", fresh_tab=True)
+        await worker._execute(job)
+        return job
+
+    job = asyncio.run(go())
+    assert job.state == JobState.COMPLETED
+    assert job.final_text == "OK"
+    assert browser.start_calls == 0
+
+
+def test_missing_direct_credentials_falls_back_to_browser(tmp_path):
+    class DirectAdapter:
+        adapter_id = "direct"
+        supports_direct = True
+
+        async def direct_converse(self, *_args, **_kwargs):
+            raise DirectUnavailable
+
+    worker, browser = make_direct_worker(tmp_path, DirectAdapter())
+
+    async def converse(_job: Job, _page: FakePage) -> None:
+        return None
+
+    worker._converse = converse  # type: ignore[method-assign]
+    asyncio.run(
+        worker._execute(
+            Job(id="direct-missing", session_id="s1", text="hi", fresh_tab=True)
+        )
+    )
+    assert browser.start_calls == 1
+
+
+def test_rejected_direct_credentials_are_invalidated_before_browser_fallback(tmp_path):
+    class DirectAdapter:
+        adapter_id = "direct"
+        supports_direct = True
+
+        def __init__(self) -> None:
+            self.invalidations = 0
+
+        async def direct_converse(self, *_args, **_kwargs):
+            raise DirectAuthExpired
+
+        def invalidate_direct_credentials(self) -> None:
+            self.invalidations += 1
+
+    adapter = DirectAdapter()
+    worker, browser = make_direct_worker(tmp_path, adapter)
+
+    async def converse(_job: Job, _page: FakePage) -> None:
+        return None
+
+    worker._converse = converse  # type: ignore[method-assign]
+    asyncio.run(
+        worker._execute(
+            Job(id="direct-expired", session_id="s1", text="hi", fresh_tab=True)
+        )
+    )
+    assert adapter.invalidations == 1
+    assert browser.start_calls == 1
+
+
+def test_direct_failure_after_submission_is_never_replayed(tmp_path):
+    class DirectAdapter:
+        adapter_id = "direct"
+        supports_direct = True
+
+        async def direct_converse(self, _text, on_submitted, *_args, **_kwargs):
+            await on_submitted()
+            raise DirectAuthExpired
+
+    worker, browser = make_direct_worker(tmp_path, DirectAdapter())
+
+    async def go() -> None:
+        job = Job(id="direct-accepted", session_id="s1", text="hi", fresh_tab=True)
+        with pytest.raises(AdapterError) as raised:
+            await worker._execute(job)
+        assert raised.value.state == JobState.FAILED
+
+    asyncio.run(go())
+    assert browser.start_calls == 0

@@ -4,11 +4,14 @@ import asyncio
 import json
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import httpx
 from playwright.async_api import Page
 
+from ..direct import DirectAuthExpired, DirectProtocolRequired, DirectUnavailable
 from ..state import JobState
 from .bailian import materialize_image
 from .base import (
@@ -18,6 +21,7 @@ from .base import (
     AdapterOutcome,
     DeltaCallback,
     ProviderAdapter,
+    SubmittedCallback,
 )
 
 CHAT_URL = "https://chat.deepseek.com/"
@@ -196,6 +200,31 @@ _SSE_COUNT_JS = """
 """
 
 
+@dataclass(frozen=True)
+class _DirectCredentials:
+    authorization: str
+    cookie_header: str
+    user_agent: str
+
+
+def _find_chat_session_id(value: Any) -> str:
+    if isinstance(value, dict):
+        for key in ("chat_session_id", "session_id", "id"):
+            candidate = value.get(key)
+            if isinstance(candidate, str) and candidate:
+                return candidate
+        for child in value.values():
+            found = _find_chat_session_id(child)
+            if found:
+                return found
+    elif isinstance(value, list):
+        for child in value:
+            found = _find_chat_session_id(child)
+            if found:
+                return found
+    return ""
+
+
 def parse_sse_message(raw: str) -> tuple[str, str, bool]:
     """Extract ``(reasoning, answer, finished)`` from a raw DeepSeek SSE stream.
 
@@ -263,9 +292,179 @@ class DeepSeekAdapter(ProviderAdapter):
     target_url = CHAT_URL
     url_fragment = "chat.deepseek.com"
     known_models = KNOWN_MODELS
+    supports_direct = True
 
     def __init__(self) -> None:
         self._sse_baseline: int = 0
+        self._direct_credentials: _DirectCredentials | None = None
+        self._direct_protocol_blocked = False
+
+    async def capture_direct_credentials(self, page: Page) -> None:
+        captured = await page.evaluate(
+            """() => {
+              let token = '';
+              try {
+                const raw = localStorage.getItem('userToken');
+                token = raw ? String((JSON.parse(raw) || {}).value || '') : '';
+              } catch (e) {}
+              return {token, userAgent: navigator.userAgent || ''};
+            }"""
+        )
+        token = str((captured or {}).get("token") or "")
+        if not token:
+            return
+        cookies = await page.context.cookies(CHAT_URL)
+        cookie_header = "; ".join(
+            f"{item['name']}={item['value']}"
+            for item in cookies
+            if item.get("name") and item.get("value") is not None
+        )
+        self._direct_credentials = _DirectCredentials(
+            authorization="Bearer " + token,
+            cookie_header=cookie_header,
+            user_agent=str((captured or {}).get("userAgent") or ""),
+        )
+        self._direct_protocol_blocked = False
+
+    def invalidate_direct_credentials(self) -> None:
+        self._direct_credentials = None
+        self._direct_protocol_blocked = False
+
+    async def direct_converse(
+        self,
+        text: str,
+        on_submitted: SubmittedCallback,
+        on_delta: DeltaCallback,
+        cancel_event: asyncio.Event,
+        model_param: dict[str, Any] | None,
+        images: list[str] | None,
+        start_timeout_s: float,
+        total_timeout_s: float,
+        poll_interval_s: float,
+    ) -> AdapterOutcome:
+        del poll_interval_s
+        credentials = self._direct_credentials
+        if credentials is None or images or self._direct_protocol_blocked:
+            raise DirectUnavailable
+        headers = {
+            "Authorization": credentials.authorization,
+            "Content-Type": "application/json",
+            "Origin": CHAT_URL.rstrip("/"),
+            "Referer": CHAT_URL,
+        }
+        if credentials.cookie_header:
+            headers["Cookie"] = credentials.cookie_header
+        if credentials.user_agent:
+            headers["User-Agent"] = credentials.user_agent
+
+        timeout = httpx.Timeout(30.0, read=total_timeout_s)
+        async with httpx.AsyncClient(
+            base_url=CHAT_URL, headers=headers, timeout=timeout, follow_redirects=True
+        ) as client:
+            try:
+                created = await client.post(
+                    "/api/v0/chat_session/create", json={"character_id": None}
+                )
+            except httpx.HTTPError as error:
+                raise AdapterError(JobState.FAILED, f"DeepSeek direct create failed: {type(error).__name__}") from error
+            if created.status_code == 401:
+                raise DirectAuthExpired
+            if created.status_code in {400, 403}:
+                self._direct_protocol_blocked = True
+                raise DirectProtocolRequired
+            if created.status_code in {402, 429}:
+                raise AdapterError(JobState.RATE_LIMITED, "DeepSeek rate limit or quota reached")
+            if not created.is_success:
+                raise AdapterError(JobState.FAILED, f"DeepSeek direct create returned HTTP {created.status_code}")
+            try:
+                session_id = _find_chat_session_id(created.json())
+            except ValueError:
+                session_id = ""
+            if not session_id:
+                self._direct_protocol_blocked = True
+                raise DirectProtocolRequired
+
+            params = model_param or {}
+            payload = {
+                "chat_session_id": session_id,
+                "parent_message_id": None,
+                "prompt": text,
+                "ref_file_ids": [],
+                "thinking_enabled": bool(params.get("thinking_enabled")),
+                "search_enabled": bool(params.get("search_enabled")),
+            }
+            raw = ""
+            sent_answer = ""
+            sent_reason = ""
+            started_at = time.monotonic()
+            try:
+                async with client.stream(
+                    "POST", "/api/v0/chat/completion", json=payload
+                ) as response:
+                    if response.status_code == 401:
+                        raise DirectAuthExpired
+                    if response.status_code in {400, 403}:
+                        self._direct_protocol_blocked = True
+                        raise DirectProtocolRequired
+                    if response.status_code in {402, 429}:
+                        raise AdapterError(JobState.RATE_LIMITED, "DeepSeek rate limit or quota reached")
+                    if not response.is_success:
+                        raise AdapterError(JobState.FAILED, f"DeepSeek direct completion returned HTTP {response.status_code}")
+                    await on_submitted()
+                    lines = response.aiter_lines().__aiter__()
+                    saw_data = False
+                    while True:
+                        if cancel_event.is_set():
+                            raise AdapterError(JobState.CANCELLED, "DeepSeek direct generation cancelled")
+                        elapsed = time.monotonic() - started_at
+                        remaining = total_timeout_s - elapsed
+                        if remaining <= 0:
+                            raise AdapterError(JobState.TIMEOUT, "DeepSeek direct response exceeded total timeout")
+                        wait_s = remaining
+                        if not saw_data:
+                            wait_s = min(wait_s, max(0.1, start_timeout_s - elapsed))
+                            if wait_s <= 0:
+                                raise AdapterError(JobState.TIMEOUT, "DeepSeek direct response did not start")
+                        try:
+                            line = await asyncio.wait_for(anext(lines), timeout=wait_s)
+                        except StopAsyncIteration:
+                            break
+                        except asyncio.TimeoutError as error:
+                            diagnostic = (
+                                "DeepSeek direct response did not start"
+                                if not saw_data
+                                else "DeepSeek direct response exceeded total timeout"
+                            )
+                            raise AdapterError(JobState.TIMEOUT, diagnostic) from error
+                        raw += line + "\n"
+                        if line.startswith("data:"):
+                            saw_data = True
+                        reason, answer, finished = parse_sse_message(raw)
+                        if reason != sent_reason:
+                            delta = reason[len(sent_reason):] if reason.startswith(sent_reason) else reason
+                            if delta:
+                                await on_delta(delta, CHANNEL_REASONING)
+                            sent_reason = reason
+                        if answer != sent_answer:
+                            delta = answer[len(sent_answer):] if answer.startswith(sent_answer) else answer
+                            if delta:
+                                await on_delta(delta, CHANNEL_ANSWER)
+                            sent_answer = answer
+                        if finished:
+                            break
+            finally:
+                try:
+                    await client.post(
+                        "/api/v0/chat_session/delete",
+                        json={"chat_session_id": session_id},
+                    )
+                except httpx.HTTPError:
+                    pass
+            return AdapterOutcome(
+                text=sent_answer,
+                reasoning=sent_reason,
+                completion_signal="direct_sse_closed",
+            )
 
     @classmethod
     def build_options(cls, model: str, params: dict[str, Any]) -> dict[str, Any]:
